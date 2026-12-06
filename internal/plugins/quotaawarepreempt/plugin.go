@@ -8,8 +8,10 @@ import (
 	schedclients "github.com/kaschnit/qsched/client/clientset/scheduling"
 	schedinformers "github.com/kaschnit/qsched/client/informers/externalversions"
 	"github.com/kaschnit/qsched/internal/queue"
+	"github.com/kaschnit/qsched/internal/syncutil"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+	"k8s.io/client-go/informers"
 	"k8s.io/klog/v2"
 	fwk "k8s.io/kube-scheduler/framework"
 	"k8s.io/kubernetes/cmd/kube-scheduler/app"
@@ -40,6 +42,12 @@ func PluginFactory(ctx context.Context, configuration runtime.Object, fh fwk.Han
 	factory := schedruntime.FactoryAdapter(fts, NewPlugin)
 	return factory(ctx, configuration, fh)
 }
+
+// statusControllers is a registry of running [queue.StatusController] runs.
+// It prevents multiple status controllers running if the plugin is initialized
+// more than once with different informers, e.g. if there are multiple scheduling
+// profiles.
+var statusControllers syncutil.SingleRunner[informers.SharedInformerFactory]
 
 // Plugin is a kube-scheduler framework plugin for quota-aware preemption.
 type Plugin struct {
@@ -87,30 +95,37 @@ func NewPlugin(ctx context.Context, rawArgs runtime.Object, fh fwk.Handle, fts f
 		return nil, err
 	}
 
-	logger.Info("Setting up queue status controller for plugin")
-	leCfg := args.StatusController.LeaderElection
-	statusController, err := queue.NewStatusController(
-		ctx,
-		queue.StatusControllerConfig{
-			LeaderElection: queue.StatusLeaderElectionConfig{
-				Enabled:        leCfg.LeaderElect != nil && *leCfg.LeaderElect,
-				LeaseName:      leCfg.ResourceName,
-				LeaseNamespace: leCfg.ResourceNamespace,
-				LeaseDuration:  leCfg.LeaseDuration.Duration,
-				RenewDeadline:  leCfg.RenewDeadline.Duration,
-				RetryPeriod:    leCfg.RetryPeriod.Duration,
+	started, err := statusControllers.Start(ctx, fh.SharedInformerFactory(), func() (func(context.Context), error) {
+		logger.Info("Setting up queue status controller for plugin")
+		leCfg := args.StatusController.LeaderElection
+		statusController, err := queue.NewStatusController(
+			ctx,
+			queue.StatusControllerConfig{
+				LeaderElection: queue.StatusLeaderElectionConfig{
+					Enabled:        leCfg.LeaderElect != nil && *leCfg.LeaderElect,
+					LeaseName:      leCfg.ResourceName,
+					LeaseNamespace: leCfg.ResourceNamespace,
+					LeaseDuration:  leCfg.LeaseDuration.Duration,
+					RenewDeadline:  leCfg.RenewDeadline.Duration,
+					RetryPeriod:    leCfg.RetryPeriod.Duration,
+				},
 			},
-		},
-		fh.SharedInformerFactory(),
-		schedInformerFactory,
-		schedClientset.SchedulingV1().Queues(),
-		fh.ClientSet().CoordinationV1(),
-	)
+			fh.SharedInformerFactory(),
+			schedInformerFactory,
+			schedClientset.SchedulingV1().Queues(),
+			fh.ClientSet().CoordinationV1(),
+		)
+		if err != nil {
+			return nil, err
+		}
+		return statusController.Run, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-
-	go statusController.Run(ctx)
+	if !started {
+		logger.Info("Queue status controller already running for this scheduler instance; skipping duplicate initialization")
+	}
 
 	logger.Info("Initialized plugin")
 	return &Plugin{
