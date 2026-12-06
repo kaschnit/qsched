@@ -71,6 +71,5 @@ func (handler *warningHandler) isPendingPodForProfile(pod *corev1.Pod) bool {
 	return pod.Spec.SchedulerName == handler.profileName &&
 		pod.Spec.NodeName == "" &&
 		pod.DeletionTimestamp == nil &&
-		pod.Status.Phase != corev1.PodSucceeded &&
-		pod.Status.Phase != corev1.PodFailed
+		!podutil.IsTerminalPhase(pod.Status.Phase)
 }

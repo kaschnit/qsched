@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/klog/v2"
 	fwk "k8s.io/kube-scheduler/framework"
@@ -94,6 +95,9 @@ func newSyncedPlugin(t *testing.T, args runtime.Object, pods ...*corev1.Pod) (*P
 	t.Cleanup(cancel)
 	factory.Start(ctx.Done())
 	factory.WaitForCacheSync(ctx.Done())
+	if plugin.activator != nil {
+		require.True(t, cache.WaitForCacheSync(ctx.Done(), plugin.activator.handlerReg.HasSynced))
+	}
 
 	return plugin, handle, factory
 }
@@ -184,4 +188,112 @@ func TestPreFilterRespectsMaxPodsToActivateAndPrecedenceOrder(t *testing.T) {
 	require.Equal(t, fwk.UnschedulableAndUnresolvable, status.Code())
 	require.Len(t, handle.activated, 1)
 	assert.ElementsMatch(t, []string{"default/p1", "default/p2", "default/unfavored"}, slices.Collect(maps.Keys(handle.activated[0])))
+}
+
+func TestPreFilterIndexExhaustionReopensOnNewPodNotStatusUpdate(t *testing.T) {
+	favored := pendingPod("favored", 50, "10")
+	unfavored := pendingPod("unfavored", 50, "20")
+
+	plugin, handle, _ := newSyncedPlugin(t, nil, favored, unfavored)
+
+	// First call activates favored and marks the (50, 10) bucket exhausted for epoch 1.
+	_, status := plugin.PreFilter(t.Context(), nil, unfavored, nil)
+	require.Equal(t, fwk.UnschedulableAndUnresolvable, status.Code())
+	require.Len(t, handle.activated, 1)
+
+	// Routine status update on favored (same precedence key) must NOT reopen the bucket.
+	favoredStatusUpdate := favored.DeepCopy()
+	favoredStatusUpdate.Status.Conditions = []corev1.PodCondition{{
+		Type:   corev1.PodScheduled,
+		Status: corev1.ConditionFalse,
+		Reason: corev1.PodReasonUnschedulable,
+	}}
+	plugin.activator.onPodUpdate(favored, favoredStatusUpdate)
+
+	_, status = plugin.PreFilter(t.Context(), nil, unfavored, nil)
+	assert.True(t, status.IsSuccess())
+	assert.Len(t, handle.activated, 1)
+
+	// A new pod arriving in the (50, 10) bucket reopens it and gets activated.
+	newFavored := pendingPod("favored-2", 50, "10")
+	plugin.activator.onPodAdd(newFavored)
+
+	_, status = plugin.PreFilter(t.Context(), nil, unfavored, nil)
+	require.Equal(t, fwk.UnschedulableAndUnresolvable, status.Code())
+	require.Len(t, handle.activated, 2)
+	assert.ElementsMatch(t, []string{"default/favored-2", "default/unfavored"}, slices.Collect(maps.Keys(handle.activated[1])))
+}
+
+func TestPreFilterIndexTracksLabelMoveAndBindCleanup(t *testing.T) {
+	podA := pendingPod("pod-a", 50, "30")
+	unfavored := pendingPod("unfavored", 50, "20")
+
+	plugin, handle, _ := newSyncedPlugin(t, nil, podA, unfavored)
+
+	// Initially pod-a has lower precedence than unfavored, so unfavored proceeds.
+	_, status := plugin.PreFilter(t.Context(), nil, unfavored, nil)
+	assert.True(t, status.IsSuccess())
+	assert.Empty(t, handle.activated)
+
+	// Updating pod-a's workload-order to 5 moves it ahead of unfavored.
+	podAPromoted := podA.DeepCopy()
+	podAPromoted.Labels[scheduling.LabelKeyWorkloadOrder] = "5"
+	plugin.activator.onPodUpdate(podA, podAPromoted)
+
+	_, status = plugin.PreFilter(t.Context(), nil, unfavored, nil)
+	require.Equal(t, fwk.UnschedulableAndUnresolvable, status.Code())
+	require.Len(t, handle.activated, 1)
+	assert.ElementsMatch(t, []string{"default/pod-a", "default/unfavored"}, slices.Collect(maps.Keys(handle.activated[0])))
+
+	// Binding pod-a removes it from the pending index.
+	podABound := podAPromoted.DeepCopy()
+	podABound.Spec.NodeName = "node-1"
+	plugin.activator.onPodUpdate(podAPromoted, podABound)
+
+	plugin.activator.pending.mu.Lock()
+	_, inIndex := plugin.activator.pending.byUID[podA.UID]
+	plugin.activator.pending.mu.Unlock()
+	assert.False(t, inIndex)
+}
+
+func TestPreFilterIndexBucketCursorDrainsAndRewindsOnEarlierArrival(t *testing.T) {
+	// All three pods share the same precedence bucket (priority=50, order=10),
+	// ordered by Name: p1 < p2 < p3.
+	p1 := pendingPod("p1", 50, "10")
+	p2 := pendingPod("p2", 50, "10")
+	p3 := pendingPod("p3", 50, "10")
+	unfavored := pendingPod("unfavored", 50, "20")
+
+	args := rawPluginArgs(t, configv1.WorkloadOrderSortArgs{
+		PreFilterActivate: configv1.PreFilterActivateConfig{
+			MaxPodsToActivate: new(int32(2)),
+		},
+	})
+	plugin, handle, _ := newSyncedPlugin(t, args, p3, p1, p2, unfavored)
+
+	// First call claims p1, p2 and parks the bucket cursor at p2.
+	_, status := plugin.PreFilter(t.Context(), nil, unfavored, nil)
+	require.Equal(t, fwk.UnschedulableAndUnresolvable, status.Code())
+	require.Len(t, handle.activated, 1)
+	assert.ElementsMatch(t, []string{"default/p1", "default/p2", "default/unfavored"}, slices.Collect(maps.Keys(handle.activated[0])))
+
+	// Second call resumes from the cursor and claims p3, exhausting the bucket.
+	_, status = plugin.PreFilter(t.Context(), nil, unfavored, nil)
+	require.Equal(t, fwk.UnschedulableAndUnresolvable, status.Code())
+	require.Len(t, handle.activated, 2)
+	assert.ElementsMatch(t, []string{"default/p3", "default/unfavored"}, slices.Collect(maps.Keys(handle.activated[1])))
+
+	// Third call sees the bucket is exhausted and lets unfavored proceed.
+	_, status = plugin.PreFilter(t.Context(), nil, unfavored, nil)
+	assert.True(t, status.IsSuccess())
+	assert.Len(t, handle.activated, 2)
+
+	// A new pod sorting ahead of the cursor (p0 < p3) rewinds the cursor and gets claimed.
+	p0 := pendingPod("p0", 50, "10")
+	plugin.activator.onPodAdd(p0)
+
+	_, status = plugin.PreFilter(t.Context(), nil, unfavored, nil)
+	require.Equal(t, fwk.UnschedulableAndUnresolvable, status.Code())
+	require.Len(t, handle.activated, 3)
+	assert.ElementsMatch(t, []string{"default/p0", "default/unfavored"}, slices.Collect(maps.Keys(handle.activated[2])))
 }
