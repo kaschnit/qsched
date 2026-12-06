@@ -28,7 +28,7 @@ func newPreFilterActivator(handle fwk.Handle, maxPodsToActivate int) (*preFilter
 		pending:           newPendingIndex(handle.ProfileName()),
 	}
 
-	reg, err := podsInformer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
+	reg, err := podsInformer.TypedInformer().AddTypedEventHandler(cache.TypedResourceEventHandlerFuncs[*corev1.Pod]{
 		AddFunc:    a.onPodAdd,
 		UpdateFunc: a.onPodUpdate,
 		DeleteFunc: a.onPodDelete,
@@ -63,18 +63,15 @@ func (a *preFilterActivator) PreFilter(ctx context.Context, pod *corev1.Pod) (*f
 	return nil, fwk.NewStatus(fwk.UnschedulableAndUnresolvable, yieldPreFilterMessage)
 }
 
-func (a *preFilterActivator) onPodAdd(obj any) {
-	pod, ok := obj.(*corev1.Pod)
-	if !ok {
+func (a *preFilterActivator) onPodAdd(pod *corev1.Pod) {
+	if pod == nil {
 		return
 	}
 	a.pending.Upsert(pod)
 }
 
-func (a *preFilterActivator) onPodUpdate(oldObj, newObj any) {
-	oldPod, ok1 := oldObj.(*corev1.Pod)
-	newPod, ok2 := newObj.(*corev1.Pod)
-	if !ok1 || !ok2 {
+func (a *preFilterActivator) onPodUpdate(oldPod, newPod *corev1.Pod) {
+	if oldPod == nil || newPod == nil {
 		return
 	}
 
@@ -93,17 +90,10 @@ func (a *preFilterActivator) onPodUpdate(oldObj, newObj any) {
 	}
 }
 
-func (a *preFilterActivator) onPodDelete(obj any) {
-	pod, ok := obj.(*corev1.Pod)
-	if !ok {
-		tombstone, ok := obj.(cache.DeletedFinalStateUnknown)
-		if !ok {
-			return
-		}
-		pod, ok = tombstone.Obj.(*corev1.Pod)
-		if !ok || pod == nil {
-			return
-		}
+func (a *preFilterActivator) onPodDelete(obj cache.DeletedObject[*corev1.Pod]) {
+	pod := obj.OptionalObj
+	if pod == nil {
+		return
 	}
 
 	a.pending.Forget(pod.UID)

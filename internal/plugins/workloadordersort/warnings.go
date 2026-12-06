@@ -2,7 +2,6 @@ package workloadordersort
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/kaschnit/qsched/apis/scheduling"
 	"github.com/kaschnit/qsched/internal/podutil"
@@ -18,7 +17,7 @@ type warningHandler struct {
 	recorder    events.EventRecorderLogger
 }
 
-var _ cache.ResourceEventHandler = (*warningHandler)(nil)
+var _ cache.TypedResourceEventHandler[*corev1.Pod] = (*warningHandler)(nil)
 
 func newWarningHandler(ctx context.Context, profileName string, recorder events.EventRecorderLogger) *warningHandler {
 	return &warningHandler{
@@ -28,20 +27,15 @@ func newWarningHandler(ctx context.Context, profileName string, recorder events.
 	}
 }
 
-func (handler *warningHandler) OnAdd(obj any, _ bool) {
-	pod, ok := obj.(*corev1.Pod)
-	if !ok || pod == nil {
-		handler.logger.Error(fmt.Errorf("expected *v1.Pod, got %T", obj), "Unable to report workload-order warning")
+func (handler *warningHandler) OnAdd(pod *corev1.Pod, _ bool) {
+	if pod == nil {
 		return
 	}
 	handler.reportInvalid(pod)
 }
 
-func (handler *warningHandler) OnUpdate(oldObj, newObj any) {
-	oldPod, oldOK := oldObj.(*corev1.Pod)
-	newPod, newOK := newObj.(*corev1.Pod)
-	if !oldOK || !newOK || oldPod == nil || newPod == nil {
-		handler.logger.Error(fmt.Errorf("expected *v1.Pod, got %T and %T", oldObj, newObj), "Unable to report workload-order warning")
+func (handler *warningHandler) OnUpdate(oldPod, newPod *corev1.Pod) {
+	if oldPod == nil || newPod == nil {
 		return
 	}
 
@@ -54,7 +48,7 @@ func (handler *warningHandler) OnUpdate(oldObj, newObj any) {
 	handler.reportInvalid(newPod)
 }
 
-func (handler *warningHandler) OnDelete(_ any) {}
+func (handler *warningHandler) OnDelete(_ cache.DeletedObject[*corev1.Pod]) {}
 
 func (handler *warningHandler) reportInvalid(pod *corev1.Pod) {
 	if !handler.isPendingPodForProfile(pod) {

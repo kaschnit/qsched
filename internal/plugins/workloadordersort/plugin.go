@@ -39,9 +39,9 @@ func NewPlugin(ctx context.Context, rawArgs runtime.Object, handle fwk.Handle) (
 			PluginName, *args.PreFilterActivate.MaxPodsToActivate)
 	}
 
-	informer := handle.SharedInformerFactory().Core().V1().Pods().Informer()
+	informer := handle.SharedInformerFactory().Core().V1().Pods().TypedInformer()
 	handler := newWarningHandler(ctx, handle.ProfileName(), handle.EventRecorder())
-	if _, err := informer.AddEventHandler(handler); err != nil {
+	if _, err := informer.AddTypedEventHandler(handler); err != nil {
 		return nil, fmt.Errorf("register workload-order warning handler: %w", err)
 	}
 

@@ -136,25 +136,21 @@ func (h *Harness) WatchBoundPods(tb testing.TB) *BoundPodTracker {
 		bound: make(map[types.UID]struct{}),
 	}
 
-	podInformer := h.informerFactory.Core().V1().Pods().Informer()
-	reg, err := podInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj any) {
-			if pod, ok := obj.(*corev1.Pod); ok && pod.Namespace == h.Namespace && pod.Spec.NodeName != "" {
+	podInformer := h.informerFactory.Core().V1().Pods().TypedInformer()
+	reg, err := podInformer.AddTypedEventHandler(cache.TypedResourceEventHandlerFuncs[*corev1.Pod]{
+		AddFunc: func(pod *corev1.Pod) {
+			if pod != nil && pod.Namespace == h.Namespace && pod.Spec.NodeName != "" {
 				tracker.recordBound(pod.UID)
 			}
 		},
-		UpdateFunc: func(_, newObj any) {
-			if pod, ok := newObj.(*corev1.Pod); ok && pod.Namespace == h.Namespace && pod.Spec.NodeName != "" {
+		UpdateFunc: func(_, pod *corev1.Pod) {
+			if pod != nil && pod.Namespace == h.Namespace && pod.Spec.NodeName != "" {
 				tracker.recordBound(pod.UID)
 			}
 		},
-		DeleteFunc: func(obj any) {
-			if pod, ok := obj.(*corev1.Pod); ok && pod.Namespace == h.Namespace {
+		DeleteFunc: func(obj cache.DeletedObject[*corev1.Pod]) {
+			if pod := obj.OptionalObj; pod != nil && pod.Namespace == h.Namespace {
 				tracker.recordDeleted(pod.UID)
-			} else if d, ok := obj.(cache.DeletedFinalStateUnknown); ok {
-				if pod, ok := d.Obj.(*corev1.Pod); ok && pod.Namespace == h.Namespace {
-					tracker.recordDeleted(pod.UID)
-				}
 			}
 		},
 	})

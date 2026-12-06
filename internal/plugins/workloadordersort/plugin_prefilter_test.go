@@ -164,7 +164,7 @@ func TestPreFilterYieldsActivatesOncePerEpochAndReactsToRelease(t *testing.T) {
 	assert.Len(t, handle.activated, 1)
 
 	// Deleting an assigned pod bumps releaseEpoch, allowing favored to be activated again.
-	plugin.activator.onPodDelete(running)
+	plugin.activator.onPodDelete(cache.DeletedObject[*corev1.Pod]{OptionalObj: running})
 	_, status = plugin.PreFilter(t.Context(), nil, unfavored, nil)
 	require.Equal(t, fwk.UnschedulableAndUnresolvable, status.Code())
 	require.Len(t, handle.activated, 2)

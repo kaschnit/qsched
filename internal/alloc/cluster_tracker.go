@@ -24,8 +24,8 @@ func NewClusterResourceTracker(
 		counter: NewNodeAllocatableAggregator(),
 	}
 
-	nodeInformer := informerFactory.Core().V1().Nodes().Informer()
-	if _, err := nodeInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
+	nodeInformer := informerFactory.Core().V1().Nodes().TypedInformer()
+	if _, err := nodeInformer.AddTypedEventHandler(cache.TypedResourceEventHandlerFuncs[*corev1.Node]{
 		AddFunc:    counter.addNode,
 		UpdateFunc: counter.updateNode,
 		DeleteFunc: counter.deleteNode,
@@ -44,15 +44,12 @@ func (tracker *ClusterResourceTracker) GetTotal() Resources {
 	return tracker.counter.GetTotal()
 }
 
-func (tracker *ClusterResourceTracker) addNode(obj any) {
+func (tracker *ClusterResourceTracker) addNode(node *corev1.Node) {
+	if node == nil {
+		return
+	}
 	ctx := context.Background()
 	logger := klog.FromContext(ctx)
-
-	node, ok := obj.(*corev1.Node)
-	if !ok {
-		logger.Info("failed to handle node added, got unexpected object",
-			"obj", obj)
-	}
 
 	logger.Info("handling node added",
 		"node", klog.KObj(node))
@@ -60,23 +57,12 @@ func (tracker *ClusterResourceTracker) addNode(obj any) {
 	tracker.counter.Put(node)
 }
 
-func (tracker *ClusterResourceTracker) updateNode(oldObj, newObj any) {
+func (tracker *ClusterResourceTracker) updateNode(oldNode, newNode *corev1.Node) {
+	if oldNode == nil || newNode == nil {
+		return
+	}
 	ctx := context.Background()
 	logger := klog.FromContext(ctx)
-
-	oldNode, ok := oldObj.(*corev1.Node)
-	if !ok {
-		logger.Info("failed to handle node updated, got unexpected old object",
-			"oldObj", oldObj)
-		return
-	}
-
-	newNode, ok := newObj.(*corev1.Node)
-	if !ok {
-		logger.Info("failed to handle node updated, got unexpected new object",
-			"newObj", newObj)
-		return
-	}
 
 	logger.Info("handling node updated",
 		"oldNode", klog.KObj(oldNode),
@@ -87,15 +73,13 @@ func (tracker *ClusterResourceTracker) updateNode(oldObj, newObj any) {
 	}
 }
 
-func (tracker *ClusterResourceTracker) deleteNode(obj any) {
+func (tracker *ClusterResourceTracker) deleteNode(obj cache.DeletedObject[*corev1.Node]) {
+	node := obj.OptionalObj
+	if node == nil {
+		return
+	}
 	ctx := context.Background()
 	logger := klog.FromContext(ctx)
-
-	node, ok := obj.(*corev1.Node)
-	if !ok {
-		logger.Info("failed to handle node deleted, got unexpected object",
-			"obj", obj)
-	}
 
 	logger.Info("handling node deleted",
 		"node", klog.KObj(node))

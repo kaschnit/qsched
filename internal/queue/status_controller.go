@@ -127,17 +127,15 @@ func (sc *StatusController) registerEventHandlers(
 	informerFactory informers.SharedInformerFactory,
 	schedInformerFactory schedinformers.SharedInformerFactory,
 ) error {
-	queueInformer := schedInformerFactory.Scheduling().V1().Queues().Informer()
-	if _, err := queueInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj any) {
-			if q, ok := unwrapObject[schedv1.Queue](obj); ok {
+	queueInformer := schedInformerFactory.Scheduling().V1().Queues().TypedInformer()
+	if _, err := queueInformer.AddTypedEventHandler(cache.TypedResourceEventHandlerFuncs[*schedv1.Queue]{
+		AddFunc: func(q *schedv1.Queue) {
+			if q != nil {
 				sc.markDirty(q.Name)
 			}
 		},
-		UpdateFunc: func(oldObj, newObj any) {
-			oldQ, okOld := unwrapObject[schedv1.Queue](oldObj)
-			newQ, okNew := unwrapObject[schedv1.Queue](newObj)
-			if !okOld || !okNew {
+		UpdateFunc: func(oldQ, newQ *schedv1.Queue) {
+			if oldQ == nil || newQ == nil {
 				return
 			}
 			// Skip status-only updates to avoid self-triggering reconcile loops.
@@ -150,21 +148,19 @@ func (sc *StatusController) registerEventHandlers(
 		return err
 	}
 
-	podInformer := informerFactory.Core().V1().Pods().Informer()
-	if _, err := podInformer.AddEventHandler(cache.FilteringResourceEventHandler{
-		FilterFunc: isBoundPodObj,
-		Handler: cache.ResourceEventHandlerFuncs{
-			AddFunc: func(obj any) {
-				if pod, ok := unwrapObject[corev1.Pod](obj); ok && !podutil.IsTerminal(pod) {
+	podInformer := informerFactory.Core().V1().Pods().TypedInformer()
+	if _, err := podInformer.AddTypedEventHandler(cache.TypedFilteringResourceEventHandler[*corev1.Pod]{
+		FilterFunc: isBoundPod,
+		Handler: cache.TypedResourceEventHandlerFuncs[*corev1.Pod]{
+			AddFunc: func(pod *corev1.Pod) {
+				if pod != nil && !podutil.IsTerminal(pod) {
 					if qName := podutil.GetQueueName(pod); qName != "" {
 						sc.markDirty(qName)
 					}
 				}
 			},
-			UpdateFunc: func(oldObj, newObj any) {
-				oldPod, okOld := unwrapObject[corev1.Pod](oldObj)
-				newPod, okNew := unwrapObject[corev1.Pod](newObj)
-				if !okOld || !okNew {
+			UpdateFunc: func(oldPod, newPod *corev1.Pod) {
+				if oldPod == nil || newPod == nil {
 					return
 				}
 				if podutil.IsTerminal(oldPod) || podutil.IsNonTerminal(newPod) {
@@ -174,8 +170,8 @@ func (sc *StatusController) registerEventHandlers(
 					sc.markDirty(qName)
 				}
 			},
-			DeleteFunc: func(obj any) {
-				if pod, ok := unwrapObject[corev1.Pod](obj); ok {
+			DeleteFunc: func(obj cache.DeletedObject[*corev1.Pod]) {
+				if pod := obj.OptionalObj; pod != nil {
 					if qName := podutil.GetQueueName(pod); qName != "" {
 						sc.markDirty(qName)
 					}
@@ -186,15 +182,13 @@ func (sc *StatusController) registerEventHandlers(
 		return err
 	}
 
-	nodeInformer := informerFactory.Core().V1().Nodes().Informer()
-	if _, err := nodeInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(_ any) {
+	nodeInformer := informerFactory.Core().V1().Nodes().TypedInformer()
+	if _, err := nodeInformer.AddTypedEventHandler(cache.TypedResourceEventHandlerFuncs[*corev1.Node]{
+		AddFunc: func(_ *corev1.Node) {
 			sc.markAllDirty()
 		},
-		UpdateFunc: func(oldObj, newObj any) {
-			oldNode, okOld := unwrapObject[corev1.Node](oldObj)
-			newNode, okNew := unwrapObject[corev1.Node](newObj)
-			if !okOld || !okNew {
+		UpdateFunc: func(oldNode, newNode *corev1.Node) {
+			if oldNode == nil || newNode == nil {
 				return
 			}
 			if alloc.ResourceListsEqual(oldNode.Status.Allocatable, newNode.Status.Allocatable) {
@@ -202,7 +196,7 @@ func (sc *StatusController) registerEventHandlers(
 			}
 			sc.markAllDirty()
 		},
-		DeleteFunc: func(_ any) {
+		DeleteFunc: func(_ cache.DeletedObject[*corev1.Node]) {
 			sc.markAllDirty()
 		},
 	}); err != nil {
