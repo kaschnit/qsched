@@ -9,7 +9,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/sets"
+	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	reshelper "k8s.io/component-helpers/resource"
+	"k8s.io/kubernetes/pkg/features"
 	"k8s.io/kubernetes/pkg/scheduler/framework"
 )
 
@@ -35,13 +37,18 @@ func FromResourceList(rl corev1.ResourceList) Resources {
 	return r
 }
 
-// PodRequest converts pod's requests to a [Resources].
+// PodRequest converts pod's requests to a [Resources], matching kube-scheduler's accounting.
 func PodRequest(pod *corev1.Pod) Resources {
 	if pod == nil {
 		return make(Resources)
 	}
 
-	rl := reshelper.PodRequests(pod, reshelper.PodResourcesOptions{})
+	rl := reshelper.PodRequests(pod, reshelper.PodResourcesOptions{
+		UseStatusResources: utilfeature.DefaultFeatureGate.Enabled(features.InPlacePodVerticalScaling),
+		InPlacePodLevelResourcesVerticalScalingEnabled: utilfeature.DefaultFeatureGate.Enabled(features.InPlacePodLevelResourcesVerticalScaling),
+		SkipPodLevelResources:                          !utilfeature.DefaultFeatureGate.Enabled(features.PodLevelResources),
+		UseDRANodeAllocatableResourceClaimStatus:       utilfeature.DefaultFeatureGate.Enabled(features.DRANodeAllocatableResources),
+	})
 	rl[corev1.ResourcePods] = *resource.NewQuantity(1, resource.BinarySI)
 
 	return FromResourceList(rl)

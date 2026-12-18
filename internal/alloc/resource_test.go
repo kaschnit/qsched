@@ -7,6 +7,7 @@ import (
 
 	"github.com/kaschnit/qsched/internal/alloc"
 	"github.com/stretchr/testify/assert"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
@@ -199,4 +200,146 @@ func TestResourcesEqual(t *testing.T) {
 	assert.True(t, a.Equal(b))
 	assert.False(t, a.Equal(c))
 	assert.False(t, a.Equal(d))
+}
+
+func TestPodRequest(t *testing.T) {
+	t.Run("nil pod returns empty resources", func(t *testing.T) {
+		assert.True(t, alloc.PodRequest(nil).Equal(alloc.Resources{}))
+	})
+
+	t.Run("in-place container scale-down pending actuation retains allocated resources", func(t *testing.T) {
+		pod := &corev1.Pod{
+			Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name: "app",
+					Resources: corev1.ResourceRequirements{
+						Requests: corev1.ResourceList{
+							corev1.ResourceCPU:    resource.MustParse("1"),
+							corev1.ResourceMemory: resource.MustParse("1Gi"),
+						},
+					},
+				}},
+			},
+			Status: corev1.PodStatus{
+				ContainerStatuses: []corev1.ContainerStatus{{
+					Name: "app",
+					AllocatedResources: corev1.ResourceList{
+						corev1.ResourceCPU:    resource.MustParse("2"),
+						corev1.ResourceMemory: resource.MustParse("1Gi"),
+					},
+					Resources: &corev1.ResourceRequirements{
+						Requests: corev1.ResourceList{
+							corev1.ResourceCPU:    resource.MustParse("2"),
+							corev1.ResourceMemory: resource.MustParse("1Gi"),
+						},
+					},
+				}},
+			},
+		}
+
+		got := alloc.PodRequest(pod)
+		assert.True(t, got.Equal(alloc.Resources{
+			alloc.ResourceNameCPU:    resource.MustParse("2"),
+			alloc.ResourceNameMemory: resource.MustParse("1Gi"),
+			alloc.ResourceNamePods:   resource.MustParse("1"),
+		}), "got %s", got)
+	})
+
+	t.Run("in-place container scale-down completed uses reduced resources", func(t *testing.T) {
+		pod := &corev1.Pod{
+			Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name: "app",
+					Resources: corev1.ResourceRequirements{
+						Requests: corev1.ResourceList{
+							corev1.ResourceCPU:    resource.MustParse("1"),
+							corev1.ResourceMemory: resource.MustParse("1Gi"),
+						},
+					},
+				}},
+			},
+			Status: corev1.PodStatus{
+				ContainerStatuses: []corev1.ContainerStatus{{
+					Name: "app",
+					AllocatedResources: corev1.ResourceList{
+						corev1.ResourceCPU:    resource.MustParse("1"),
+						corev1.ResourceMemory: resource.MustParse("1Gi"),
+					},
+					Resources: &corev1.ResourceRequirements{
+						Requests: corev1.ResourceList{
+							corev1.ResourceCPU:    resource.MustParse("1"),
+							corev1.ResourceMemory: resource.MustParse("1Gi"),
+						},
+					},
+				}},
+			},
+		}
+
+		got := alloc.PodRequest(pod)
+		assert.True(t, got.Equal(alloc.Resources{
+			alloc.ResourceNameCPU:    resource.MustParse("1"),
+			alloc.ResourceNameMemory: resource.MustParse("1Gi"),
+			alloc.ResourceNamePods:   resource.MustParse("1"),
+		}), "got %s", got)
+	})
+
+	t.Run("in-place container scale-up uses higher spec requests", func(t *testing.T) {
+		pod := &corev1.Pod{
+			Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name: "app",
+					Resources: corev1.ResourceRequirements{
+						Requests: corev1.ResourceList{
+							corev1.ResourceCPU: resource.MustParse("4"),
+						},
+					},
+				}},
+			},
+			Status: corev1.PodStatus{
+				ContainerStatuses: []corev1.ContainerStatus{{
+					Name: "app",
+					AllocatedResources: corev1.ResourceList{
+						corev1.ResourceCPU: resource.MustParse("2"),
+					},
+				}},
+			},
+		}
+
+		got := alloc.PodRequest(pod)
+		assert.True(t, got.Equal(alloc.Resources{
+			alloc.ResourceNameCPU:  resource.MustParse("4"),
+			alloc.ResourceNamePods: resource.MustParse("1"),
+		}), "got %s", got)
+	})
+
+	t.Run("in-place pod-level scale-down pending actuation retains allocated resources", func(t *testing.T) {
+		pod := &corev1.Pod{
+			Spec: corev1.PodSpec{
+				Resources: &corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{
+						corev1.ResourceCPU: resource.MustParse("2"),
+					},
+				},
+				Containers: []corev1.Container{{
+					Name: "app",
+				}},
+			},
+			Status: corev1.PodStatus{
+				AllocatedResources: corev1.ResourceList{
+					corev1.ResourceCPU: resource.MustParse("4"),
+				},
+				Resources: &corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{
+						corev1.ResourceCPU: resource.MustParse("4"),
+					},
+				},
+			},
+		}
+
+		got := alloc.PodRequest(pod)
+		assert.True(t, got.Equal(alloc.Resources{
+			alloc.ResourceNameCPU:  resource.MustParse("4"),
+			alloc.ResourceNamePods: resource.MustParse("1"),
+		}), "got %s", got)
+	})
 }
