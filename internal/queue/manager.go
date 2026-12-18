@@ -15,6 +15,8 @@ import (
 var (
 	// ErrAddPodToQuota indicates an error adding pod to quota.
 	ErrAddPodToQuota = errors.New("failed to add pod to quota")
+	// ErrUpdatePodInQuota indicates an error updating pod in quota.
+	ErrUpdatePodInQuota = errors.New("failed to update pod in quota")
 	// ErrRemovePodFromQuota indicates an error removing pod from quota.
 	ErrRemovePodFromQuota = errors.New("failed to remove pod from quota")
 )
@@ -113,6 +115,24 @@ func (qm *Manager) AddPodIfNotPresent(pod *corev1.Pod) error {
 	}
 
 	q.Quota().AddPodIfNotPresent(pod)
+
+	return nil
+}
+
+// UpdatePodIfPresent updates the pod in its queue's quota if the pod has a quota.
+func (qm *Manager) UpdatePodIfPresent(pod *corev1.Pod) error {
+	queueName := podutil.GetQueueName(pod)
+	if queueName == "" {
+		// Ignore pod if it has no queue, it will not be tracked.
+		return nil
+	}
+
+	q := qm.GetByName(queueName)
+	if q == nil {
+		return fmt.Errorf("%w: queue '%s' does not exist", ErrUpdatePodInQuota, queueName)
+	}
+
+	q.Quota().UpdatePodIfPresent(pod)
 
 	return nil
 }

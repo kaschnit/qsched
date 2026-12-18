@@ -55,6 +55,32 @@ func (q *Quota) AddPodIfNotPresent(pods ...*corev1.Pod) {
 	}
 }
 
+// UpdatePodIfPresent updates the pod's resource accounting in the quota if it's part of the quota.
+func (q *Quota) UpdatePodIfPresent(pods ...*corev1.Pod) {
+	if q == nil || len(pods) == 0 {
+		return
+	}
+
+	q.lock.Lock()
+	defer q.lock.Unlock()
+
+	for _, pod := range pods {
+		if pod == nil {
+			continue
+		}
+
+		if oldPod, exists := q.podsByID.Get(pod.UID); exists {
+			oldReq := alloc.PodRequest(oldPod)
+			newReq := alloc.PodRequest(pod)
+			q.podsByID = q.podsByID.Set(pod.UID, pod)
+			if !oldReq.Equal(newReq) {
+				q.used.Sub(oldReq)
+				q.used.Add(newReq)
+			}
+		}
+	}
+}
+
 // DeletePodIfPresent removes the pod from the quota if it's part of the quota.
 func (q *Quota) DeletePodIfPresent(pods ...*corev1.Pod) {
 	if q == nil || len(pods) == 0 {
@@ -69,9 +95,9 @@ func (q *Quota) DeletePodIfPresent(pods ...*corev1.Pod) {
 			continue
 		}
 
-		if _, exists := q.podsByID.Get(pod.UID); exists {
+		if oldPod, exists := q.podsByID.Get(pod.UID); exists {
 			q.podsByID = q.podsByID.Delete(pod.UID)
-			q.used.Sub(alloc.PodRequest(pod))
+			q.used.Sub(alloc.PodRequest(oldPod))
 		}
 	}
 }

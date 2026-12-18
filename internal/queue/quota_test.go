@@ -72,6 +72,44 @@ func TestQuota(t *testing.T) {
 		})
 	})
 
+	t.Run("UpdatePodIfPresent", func(t *testing.T) {
+		q := queue.NewQuota()
+		pod := newPodWithReq(corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("2"),
+			corev1.ResourceMemory: resource.MustParse("1Gi"),
+		})
+
+		// Updating a pod not in the quota is a no-op.
+		q.UpdatePodIfPresent(pod)
+		assert.False(t, q.ContainsPod(pod))
+		assert.Equal(t, framework.Resource{}, *q.Used().ToFrameworkResource())
+
+		// Add pod, then scale up CPU.
+		q.AddPodIfNotPresent(pod)
+		scaledUp := pod.DeepCopy()
+		scaledUp.Spec.Resources.Requests[corev1.ResourceCPU] = resource.MustParse("4")
+		q.UpdatePodIfPresent(scaledUp)
+		assert.Equal(t, framework.Resource{MilliCPU: 4000, Memory: 1 << 30, AllowedPodNumber: 1},
+			*q.Used().ToFrameworkResource())
+
+		// Repeating the same update is idempotent (no drift).
+		q.UpdatePodIfPresent(scaledUp)
+		assert.Equal(t, framework.Resource{MilliCPU: 4000, Memory: 1 << 30, AllowedPodNumber: 1},
+			*q.Used().ToFrameworkResource())
+
+		// Scale down CPU.
+		scaledDown := pod.DeepCopy()
+		scaledDown.Spec.Resources.Requests[corev1.ResourceCPU] = resource.MustParse("1")
+		q.UpdatePodIfPresent(scaledDown)
+		assert.Equal(t, framework.Resource{MilliCPU: 1000, Memory: 1 << 30, AllowedPodNumber: 1},
+			*q.Used().ToFrameworkResource())
+
+		// Deleting with an older pod snapshot still subtracts the tracked (updated) request.
+		q.DeletePodIfPresent(pod)
+		assert.False(t, q.ContainsPod(pod))
+		assert.Equal(t, framework.Resource{}, *q.Used().ToFrameworkResource())
+	})
+
 	t.Run("WouldPutOverMax", func(t *testing.T) {
 		q := queue.NewQuota()
 		q.SetMax(alloc.FromResourceList(corev1.ResourceList{
