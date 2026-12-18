@@ -306,6 +306,126 @@ func TestStatusController(t *testing.T) {
 		}, 2*time.Second, 15*time.Millisecond)
 	})
 
+	t.Run("tracks bound pod resource resize updates and ignores non-resource updates", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		node := &corev1.Node{
+			Name: "node-1",
+			UID:  uuid.NewUUID(),
+			Status: corev1.NodeStatus{
+				Allocatable: corev1.ResourceList{
+					corev1.ResourceCPU: resource.MustParse("8"),
+				},
+			},
+		}
+		qObj := &schedv1.Queue{
+			Name:       "tenant-a",
+			Generation: 1,
+			Spec: schedv1.QueueSpec{
+				Quota: schedv1.QuotaSpec{
+					Max: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("8")},
+				},
+			},
+		}
+
+		k8sClient := k8sfake.NewClientset(node)
+		schedClient := schedfake.NewSimpleClientset(qObj)
+		infFactory := informers.NewSharedInformerFactory(k8sClient, 0)
+		schedInfFactory := schedinformers.NewSharedInformerFactory(schedClient, 0)
+
+		patcher := &recordingQueuePatcher{}
+		sc, err := queue.NewStatusController(
+			ctx,
+			queue.StatusControllerConfig{CoalesceWindow: 25 * time.Millisecond},
+			infFactory,
+			schedInfFactory,
+			patcher,
+			nil,
+		)
+		require.NoError(t, err)
+
+		go sc.Run(ctx)
+
+		pod := &corev1.Pod{
+			Name:      "pod-resize",
+			Namespace: "default",
+			UID:       uuid.NewUUID(),
+			Labels:    map[string]string{scheduling.LabelKeyQueue: "tenant-a"},
+			Spec: corev1.PodSpec{
+				NodeName: "node-1",
+				Containers: []corev1.Container{{
+					Name: "app",
+					Resources: corev1.ResourceRequirements{
+						Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")},
+					},
+				}},
+			},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				ContainerStatuses: []corev1.ContainerStatus{{
+					Name: "app",
+					AllocatedResources: corev1.ResourceList{
+						corev1.ResourceCPU: resource.MustParse("2"),
+					},
+				}},
+			},
+		}
+		pod, err = k8sClient.CoreV1().Pods("default").Create(ctx, pod, metav1.CreateOptions{})
+		require.NoError(t, err)
+
+		require.Eventually(t, func() bool {
+			if patcher.count() == 0 {
+				return false
+			}
+			cpuQty := patcher.last().Status.Quota.Used[corev1.ResourceCPU]
+			return cpuQty.Cmp(resource.MustParse("2")) == 0
+		}, 2*time.Second, 15*time.Millisecond)
+
+		// Unrelated annotation update must not trigger a patch.
+		callsBeforeNoop := patcher.callCount()
+		annotated := pod.DeepCopy()
+		annotated.Annotations = map[string]string{"note": "noop"}
+		pod, err = k8sClient.CoreV1().Pods("default").Update(ctx, annotated, metav1.UpdateOptions{})
+		require.NoError(t, err)
+		assert.Never(t, func() bool {
+			return patcher.callCount() > callsBeforeNoop
+		}, 120*time.Millisecond, 15*time.Millisecond)
+
+		// Scale up CPU from 2 to 4 -> Used increases to 4.
+		scaledUp := pod.DeepCopy()
+		scaledUp.Spec.Containers[0].Resources.Requests[corev1.ResourceCPU] = resource.MustParse("4")
+		scaledUp.Status.ContainerStatuses[0].AllocatedResources[corev1.ResourceCPU] = resource.MustParse("4")
+		pod, err = k8sClient.CoreV1().Pods("default").Update(ctx, scaledUp, metav1.UpdateOptions{})
+		require.NoError(t, err)
+
+		require.Eventually(t, func() bool {
+			cpuQty := patcher.last().Status.Quota.Used[corev1.ResourceCPU]
+			return cpuQty.Cmp(resource.MustParse("4")) == 0
+		}, 2*time.Second, 15*time.Millisecond)
+
+		// Scale down spec to 1 while AllocatedResources is still 4 -> Used stays 4.
+		callsBeforePending := patcher.callCount()
+		pendingShrink := pod.DeepCopy()
+		pendingShrink.Spec.Containers[0].Resources.Requests[corev1.ResourceCPU] = resource.MustParse("1")
+		pod, err = k8sClient.CoreV1().Pods("default").Update(ctx, pendingShrink, metav1.UpdateOptions{})
+		require.NoError(t, err)
+		assert.Never(t, func() bool {
+			return patcher.callCount() > callsBeforePending
+		}, 120*time.Millisecond, 15*time.Millisecond)
+
+		// Actuate scale-down in status -> Used drops to 1.
+		actuatedShrink := pod.DeepCopy()
+		actuatedShrink.Status.ContainerStatuses[0].AllocatedResources[corev1.ResourceCPU] = resource.MustParse("1")
+		_, err = k8sClient.CoreV1().Pods("default").Update(ctx, actuatedShrink, metav1.UpdateOptions{})
+		require.NoError(t, err)
+
+		require.Eventually(t, func() bool {
+			cpuQty := patcher.last().Status.Quota.Used[corev1.ResourceCPU]
+			return cpuQty.Cmp(resource.MustParse("1")) == 0
+		}, 2*time.Second, 15*time.Millisecond)
+	})
+
 	t.Run("updates EffectiveMax and EffectiveGuaranteed on node/spec changes and ignores non-allocatable or status-only updates", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()

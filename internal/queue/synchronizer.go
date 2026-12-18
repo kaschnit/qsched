@@ -147,13 +147,29 @@ func (syn *Synchronizer) updatePod(oldPod, newPod *corev1.Pod) {
 	ctx := context.Background()
 	logger := klog.FromContext(ctx)
 
-	if podutil.IsTerminal(oldPod) || podutil.IsNonTerminal(newPod) {
+	if podutil.IsTerminal(oldPod) {
+		// Pod was already terminal, no update to make.
 		return
 	}
 
-	if err := syn.queueMgr.DeletePodIfPresent(newPod); err != nil {
-		logger.Error(err, "Failed to delete Pod from its associated quota",
-			"pod", klog.KObj(newPod))
+	if podutil.IsTerminal(newPod) {
+		// Pod has transitioned to terminal, remove it from queue.
+		if err := syn.queueMgr.DeletePodIfPresent(newPod); err != nil {
+			logger.Error(err, "Failed to delete Pod from its associated quota",
+				"pod", klog.KObj(newPod))
+		}
+		return
+	}
+
+	if !alloc.PodRequest(oldPod).Equal(alloc.PodRequest(newPod)) {
+		// Pod's resource request was changed (in-place veritcal scaling).
+		// We must update its resource accounting.
+		// Note that this may allow a tenant's quota to be exceeded. It is not ideal, but updating the
+		// resource accounting is better than ignoring it.
+		if err := syn.queueMgr.UpdatePodIfPresent(newPod); err != nil {
+			logger.Error(err, "Failed to update Pod in its associated quota",
+				"pod", klog.KObj(newPod))
+		}
 	}
 }
 

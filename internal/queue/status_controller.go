@@ -163,10 +163,16 @@ func (sc *StatusController) registerEventHandlers(
 				if oldPod == nil || newPod == nil {
 					return
 				}
-				if podutil.IsTerminal(oldPod) || podutil.IsNonTerminal(newPod) {
+				if podutil.IsTerminal(oldPod) {
+					// Pod was already terminal, no update to make.
+					return
+				}
+				if podutil.IsNonTerminal(newPod) && alloc.PodRequest(oldPod).Equal(alloc.PodRequest(newPod)) {
+					// Pod had some non-resource change while nonterminal.
 					return
 				}
 				if qName := podutil.GetQueueName(newPod); qName != "" {
+					// Pod changed in some way which impacts quota usage (terminated or in-place vertical scaling).
 					sc.markDirty(qName)
 				}
 			},
