@@ -2,16 +2,15 @@ package workloadordersort
 
 import (
 	"cmp"
+	"iter"
 	"sync"
 	"sync/atomic"
 
-	"github.com/google/btree"
 	"github.com/kaschnit/qsched/internal/podutil"
+	"github.com/tidwall/btree/v2"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
-
-const pendingIndexBTreeDegree = 16
 
 type indexedPod struct {
 	key              precedenceKey
@@ -21,7 +20,7 @@ type indexedPod struct {
 
 type pendingBucket struct {
 	key  precedenceKey
-	pods *btree.BTreeG[*indexedPod]
+	pods *btree.Table[*indexedPod]
 	// exhaustedEpoch is set to the current releaseEpoch once every pod in the
 	// bucket has been claimed in that epoch, letting subsequent ClaimBetter calls
 	// skip the entire bucket in O(1) until a new pod enters it or the epoch advances.
@@ -45,7 +44,7 @@ type pendingIndex struct {
 
 	mu      sync.Mutex
 	byUID   map[types.UID]*indexedPod
-	buckets *btree.BTreeG[*pendingBucket]
+	buckets *btree.Table[*pendingBucket]
 
 	// Buffer to avoid reallocating to construct a bucket key.
 	probe pendingBucket
@@ -55,8 +54,10 @@ func newPendingIndex(profileName string) *pendingIndex {
 	idx := &pendingIndex{
 		profileName: profileName,
 		byUID:       make(map[types.UID]*indexedPod),
-		buckets: btree.NewG(pendingIndexBTreeDegree, func(a, b *pendingBucket) bool {
-			return comparePrecedenceKey(a.key, b.key) < 0
+		buckets: btree.NewTableOptions(btree.TableOptions[*pendingBucket]{
+			Compare: func(a, b *pendingBucket) int {
+				return comparePrecedenceKey(a.key, b.key)
+			},
 		}),
 	}
 	idx.releaseEpoch.Store(1)
@@ -95,15 +96,17 @@ func (idx *pendingIndex) Upsert(pod *corev1.Pod) {
 		entry = &indexedPod{key: key, pod: pod}
 	}
 
-	bucket, ok := idx.buckets.Get(idx.bucketProbe(key))
+	bucket, ok := idx.buckets.Lookup(idx.bucketProbe(key))
 	if !ok {
 		bucket = &pendingBucket{
-			key:  key,
-			pods: btree.NewG(pendingIndexBTreeDegree, lessSameBucketPod),
+			key: key,
+			pods: btree.NewTableOptions(btree.TableOptions[*indexedPod]{
+				Compare: compareSameBucketPod,
+			}),
 		}
-		idx.buckets.ReplaceOrInsert(bucket)
+		idx.buckets.Set(bucket)
 	}
-	bucket.pods.ReplaceOrInsert(entry)
+	bucket.pods.Set(entry)
 	bucket.exhaustedEpoch = 0
 	if bucket.cursor.pod != nil && compareSameBucketPod(entry, &bucket.cursor) < 0 {
 		bucket.cursor = indexedPod{}
@@ -129,17 +132,27 @@ func (idx *pendingIndex) ClaimBetter(current *corev1.Pod, limit int) []*corev1.P
 	defer idx.mu.Unlock()
 
 	var selected []*corev1.Pod
-	idx.buckets.AscendLessThan(idx.bucketProbe(currentKey), func(bucket *pendingBucket) bool {
+	for bucket := range idx.buckets.All() {
+		if comparePrecedenceKey(bucket.key, currentKey) >= 0 {
+			break
+		}
 		if bucket.exhaustedEpoch >= epoch {
-			return true
+			continue
+		}
+
+		var seq iter.Seq[*indexedPod]
+		if bucket.cursor.pod != nil && bucket.cursor.lastClaimedEpoch == epoch {
+			seq = bucket.pods.Ascend(&bucket.cursor)
+		} else {
+			seq = bucket.pods.All()
 		}
 
 		stoppedEarly := false
 		var lastVisited *indexedPod
-		visit := func(cand *indexedPod) bool {
+		for cand := range seq {
 			lastVisited = cand
 			if cand.pod.UID == current.UID || cand.lastClaimedEpoch >= epoch {
-				return true
+				continue
 			}
 			// Mark candidates at claim time so each pod can be claimed at most once
 			// per epoch, preventing loops even if another plugin blocks it before PreFilter.
@@ -147,15 +160,8 @@ func (idx *pendingIndex) ClaimBetter(current *corev1.Pod, limit int) []*corev1.P
 			selected = append(selected, cand.pod)
 			if len(selected) >= limit {
 				stoppedEarly = true
-				return false
+				break
 			}
-			return true
-		}
-
-		if bucket.cursor.pod != nil && bucket.cursor.lastClaimedEpoch == epoch {
-			bucket.pods.AscendGreaterOrEqual(&bucket.cursor, visit)
-		} else {
-			bucket.pods.Ascend(visit)
 		}
 
 		if lastVisited != nil {
@@ -165,8 +171,10 @@ func (idx *pendingIndex) ClaimBetter(current *corev1.Pod, limit int) []*corev1.P
 			bucket.exhaustedEpoch = epoch
 		}
 
-		return len(selected) < limit
-	})
+		if len(selected) >= limit {
+			break
+		}
+	}
 
 	if len(selected) == 0 {
 		if entry, ok := idx.byUID[current.UID]; ok {
@@ -184,7 +192,7 @@ func (idx *pendingIndex) removeLocked(uid types.UID) {
 	}
 	delete(idx.byUID, uid)
 
-	bucket, ok := idx.buckets.Get(idx.bucketProbe(existing.key))
+	bucket, ok := idx.buckets.Lookup(idx.bucketProbe(existing.key))
 	if !ok {
 		return
 	}
@@ -206,10 +214,6 @@ func (idx *pendingIndex) isEligible(pod *corev1.Pod) bool {
 		pod.Spec.SchedulerName == idx.profileName &&
 		len(pod.Spec.SchedulingGates) == 0 &&
 		!podutil.IsTerminalPhase(pod.Status.Phase)
-}
-
-func lessSameBucketPod(a, b *indexedPod) bool {
-	return compareSameBucketPod(a, b) < 0
 }
 
 func compareSameBucketPod(a, b *indexedPod) int {
