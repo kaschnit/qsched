@@ -108,6 +108,66 @@ func TestResourceMinus(t *testing.T) {
 	})
 }
 
+func TestResourcesAnyGreater(t *testing.T) {
+	base := alloc.Resources{
+		alloc.ResourceNameCPU:    resource.MustParse("2"),
+		alloc.ResourceNameMemory: resource.MustParse("4Gi"),
+	}
+
+	tests := []struct {
+		name  string
+		r     alloc.Resources
+		other alloc.Resources
+		want  bool
+	}{
+		{
+			name: "equal quantities with different units",
+			r:    base,
+			other: alloc.Resources{
+				alloc.ResourceNameCPU:    resource.MustParse("2000m"),
+				alloc.ResourceNameMemory: resource.MustParse("4Gi"),
+			},
+			want: false,
+		},
+		{
+			name: "smaller on all resources",
+			r:    base,
+			other: alloc.Resources{
+				alloc.ResourceNameCPU:    resource.MustParse("4"),
+				alloc.ResourceNameMemory: resource.MustParse("8Gi"),
+			},
+			want: false,
+		},
+		{
+			name: "greater on one resource",
+			r:    base,
+			other: alloc.Resources{
+				alloc.ResourceNameCPU:    resource.MustParse("1"),
+				alloc.ResourceNameMemory: resource.MustParse("8Gi"),
+			},
+			want: true,
+		},
+		{
+			name:  "positive resource absent in other",
+			r:     alloc.Resources{"nvidia.com/gpu": resource.MustParse("1")},
+			other: alloc.Resources{},
+			want:  true,
+		},
+		{
+			name:  "resource absent in r and positive in other",
+			r:     alloc.Resources{},
+			other: alloc.Resources{"nvidia.com/gpu": resource.MustParse("1")},
+			want:  false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, tc.r.AnyGreater(tc.other))
+		})
+	}
+}
+
 func TestResourcesAnyGreaterIntersecting(t *testing.T) {
 	max := alloc.Resources{
 		alloc.ResourceNameCPU:    resource.MustParse("4"),

@@ -31,6 +31,14 @@ func (plugin *Plugin) EventsToRegister(_ context.Context) ([]fwk.ClusterEventWit
 			},
 			QueueingHintFn: plugin.isSchedulableAfterPodDelete,
 		},
+		// Scaling down an assigned pod in-place frees quota in its queue.
+		{
+			Event: fwk.ClusterEvent{
+				Resource:   fwk.AssignedPod,
+				ActionType: fwk.UpdatePodScaleDown,
+			},
+			QueueingHintFn: plugin.isSchedulableAfterAssignedPodScaleDown,
+		},
 		// Deleting an unscheduled (possibly nominated) pod can free nominated quota in its queue.
 		{
 			Event: fwk.ClusterEvent{
@@ -38,6 +46,14 @@ func (plugin *Plugin) EventsToRegister(_ context.Context) ([]fwk.ClusterEventWit
 				ActionType: fwk.Delete,
 			},
 			QueueingHintFn: plugin.isSchedulableAfterPodDelete,
+		},
+		// Scaling down an unscheduled (possibly nominated) pod can free nominated quota in its queue.
+		{
+			Event: fwk.ClusterEvent{
+				Resource:   fwk.UnscheduledPod,
+				ActionType: fwk.UpdatePodScaleDown,
+			},
+			QueueingHintFn: plugin.isSchedulableAfterUnassignedPodScaleDown,
 		},
 		// Updating the rejected pod's queue label or scaling down its requests may allow it to fit in quota.
 		{
@@ -76,6 +92,64 @@ func (plugin *Plugin) isSchedulableAfterPodDelete(
 	return fwk.QueueSkip, nil
 }
 
+func (plugin *Plugin) isSchedulableAfterAssignedPodScaleDown(
+	logger klog.Logger,
+	pod *corev1.Pod,
+	oldObj, newObj any,
+) (fwk.QueueingHint, error) {
+	hint, newPod, err := isSchedulableAfterPeerPodScaleDown(pod, oldObj, newObj)
+	if err != nil || hint != fwk.Queue {
+		return hint, err
+	}
+
+	// Ensure queueMgr reflects the resized pod before PreFilter re-evaluates pod,
+	// avoiding a handler-ordering race with queue.Synchronizer.
+	if plugin.queueMgr != nil {
+		if err := plugin.queueMgr.UpdatePodIfPresent(newPod); err != nil {
+			logger.Error(err, "Failed to update Pod in queueing hint", "pod", klog.KObj(newPod))
+		}
+	}
+
+	return fwk.Queue, nil
+}
+
+func (plugin *Plugin) isSchedulableAfterUnassignedPodScaleDown(
+	_ klog.Logger,
+	pod *corev1.Pod,
+	oldObj, newObj any,
+) (fwk.QueueingHint, error) {
+	hint, _, err := isSchedulableAfterPeerPodScaleDown(pod, oldObj, newObj)
+	return hint, err
+}
+
+func isSchedulableAfterPeerPodScaleDown(
+	pod *corev1.Pod,
+	oldObj, newObj any,
+) (fwk.QueueingHint, *corev1.Pod, error) {
+	oldPod, ok := oldObj.(*corev1.Pod)
+	if !ok {
+		return fwk.Queue, nil, fmt.Errorf("expected *corev1.Pod in oldObj, got %T", oldObj)
+	}
+
+	newPod, ok := newObj.(*corev1.Pod)
+	if !ok {
+		return fwk.Queue, nil, fmt.Errorf("expected *corev1.Pod in newObj, got %T", newObj)
+	}
+
+	if !podutil.InSameQueue(pod, newPod) {
+		// Don't requeue if they're in different queues as this would not change the PreFilter
+		// result if they're in different queues.
+		return fwk.QueueSkip, newPod, nil
+	}
+
+	if !alloc.PodRequest(oldPod).AnyGreater(alloc.PodRequest(newPod)) {
+		// If there's no resource decreased in the updated pod, don't re-enqueue.
+		return fwk.QueueSkip, newPod, nil
+	}
+
+	return fwk.Queue, newPod, nil
+}
+
 func (plugin *Plugin) isSchedulableAfterTargetPodUpdate(
 	_ klog.Logger,
 	_ *corev1.Pod,
@@ -95,8 +169,8 @@ func (plugin *Plugin) isSchedulableAfterTargetPodUpdate(
 		return fwk.Queue, nil
 	}
 
-	// Requeue if resource requests changed (e.g. UpdatePodScaleDown).
 	if !alloc.PodRequest(oldPod).Equal(alloc.PodRequest(newPod)) {
+		// Requeue if resource requests changed (in-place vertical scaling).
 		return fwk.Queue, nil
 	}
 

@@ -17,15 +17,15 @@ import (
 	fwk "k8s.io/kube-scheduler/framework"
 )
 
-func findEventHint(t *testing.T, events []fwk.ClusterEventWithHint, res fwk.EventResource) fwk.QueueingHintFn {
+func findEventHint(t *testing.T, events []fwk.ClusterEventWithHint, res fwk.EventResource, action fwk.ActionType) fwk.QueueingHintFn {
 	t.Helper()
 	for _, e := range events {
-		if e.Event.Resource == res {
+		if e.Event.Resource == res && e.Event.ActionType&action != 0 {
 			require.NotNil(t, e.QueueingHintFn)
 			return e.QueueingHintFn
 		}
 	}
-	t.Fatalf("event resource %q not registered", res)
+	t.Fatalf("event resource %q with action %v not registered", res, action)
 	return nil
 }
 
@@ -42,7 +42,7 @@ func TestEventsToRegister_QueueingHints(t *testing.T) {
 	podUnqueued := registerTestPod(qm, "pending-vanilla", "", 10, nil)
 
 	t.Run("AssignedPod delete requeues only pods in the same queue", func(t *testing.T) {
-		hintFn := findEventHint(t, events, fwk.AssignedPod)
+		hintFn := findEventHint(t, events, fwk.AssignedPod, fwk.Delete)
 
 		hint, err := hintFn(logger, podQ, registerTestPod(qm, "del-same", "q-a", 10, nil), nil)
 		require.NoError(t, err)
@@ -57,8 +57,88 @@ func TestEventsToRegister_QueueingHints(t *testing.T) {
 		assert.Equal(t, fwk.QueueSkip, hint)
 	})
 
+	t.Run("AssignedPod scale-down requeues only pods in the same queue when resources decrease", func(t *testing.T) {
+		hintFn := findEventHint(t, events, fwk.AssignedPod, fwk.UpdatePodScaleDown)
+
+		newSizedPod := func(name, qName, cpu string) *corev1.Pod {
+			p := registerTestPod(qm, name, qName, 10, nil)
+			p.Spec.Containers = []corev1.Container{{
+				Name: "app",
+				Resources: corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu)},
+				},
+			}}
+			return p
+		}
+
+		// Same queue scale-down -> queue.
+		oldSame := newSizedPod("peer-same", "q-a", "4")
+		newSame := oldSame.DeepCopy()
+		newSame.Spec.Containers[0].Resources.Requests[corev1.ResourceCPU] = resource.MustParse("2")
+		hint, err := hintFn(logger, podQ, oldSame, newSame)
+		require.NoError(t, err)
+		assert.Equal(t, fwk.Queue, hint)
+
+		// Same queue scale-up (no decrease) -> skip.
+		scaledUp := oldSame.DeepCopy()
+		scaledUp.Spec.Containers[0].Resources.Requests[corev1.ResourceCPU] = resource.MustParse("6")
+		hint, err = hintFn(logger, podQ, oldSame, scaledUp)
+		require.NoError(t, err)
+		assert.Equal(t, fwk.QueueSkip, hint)
+
+		// Same queue pending actuation (status still holds old allocation) -> skip.
+		pendingOld := oldSame.DeepCopy()
+		pendingOld.Status.ContainerStatuses = []corev1.ContainerStatus{{
+			Name:               "app",
+			AllocatedResources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")},
+		}}
+		pendingNew := pendingOld.DeepCopy()
+		pendingNew.Spec.Containers[0].Resources.Requests[corev1.ResourceCPU] = resource.MustParse("2")
+		hint, err = hintFn(logger, podQ, pendingOld, pendingNew)
+		require.NoError(t, err)
+		assert.Equal(t, fwk.QueueSkip, hint)
+
+		// Other queue scale-down -> skip.
+		oldOther := newSizedPod("peer-other", "q-b", "4")
+		newOther := oldOther.DeepCopy()
+		newOther.Spec.Containers[0].Resources.Requests[corev1.ResourceCPU] = resource.MustParse("2")
+		hint, err = hintFn(logger, podQ, oldOther, newOther)
+		require.NoError(t, err)
+		assert.Equal(t, fwk.QueueSkip, hint)
+
+		// Unqueued target pod -> skip.
+		oldUnqueued := newSizedPod("peer-unqueued", "", "4")
+		newUnqueued := oldUnqueued.DeepCopy()
+		newUnqueued.Spec.Containers[0].Resources.Requests[corev1.ResourceCPU] = resource.MustParse("2")
+		hint, err = hintFn(logger, podUnqueued, oldUnqueued, newUnqueued)
+		require.NoError(t, err)
+		assert.Equal(t, fwk.QueueSkip, hint)
+	})
+
+	t.Run("UnscheduledPod scale-down requeues only pods in the same queue when resources decrease", func(t *testing.T) {
+		hintFn := findEventHint(t, events, fwk.UnscheduledPod, fwk.UpdatePodScaleDown)
+
+		oldNom := registerTestPod(qm, "nom-same", "q-a", 10, nil)
+		oldNom.Spec.Containers = []corev1.Container{{
+			Name: "app",
+			Resources: corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")},
+			},
+		}}
+		newNom := oldNom.DeepCopy()
+		newNom.Spec.Containers[0].Resources.Requests[corev1.ResourceCPU] = resource.MustParse("2")
+
+		hint, err := hintFn(logger, podQ, oldNom, newNom)
+		require.NoError(t, err)
+		assert.Equal(t, fwk.Queue, hint)
+
+		hint, err = hintFn(logger, podQ, oldNom, oldNom)
+		require.NoError(t, err)
+		assert.Equal(t, fwk.QueueSkip, hint)
+	})
+
 	t.Run("TargetPod update requeues on queue label or request change", func(t *testing.T) {
-		hintFn := findEventHint(t, events, fwk.TargetPod)
+		hintFn := findEventHint(t, events, fwk.TargetPod, fwk.UpdatePodScaleDown)
 
 		oldPod := registerTestPod(qm, "pending", "q-a", 10, map[string]string{"app": "v1"})
 		oldPod.Spec.Containers = []corev1.Container{{
@@ -90,7 +170,7 @@ func TestEventsToRegister_QueueingHints(t *testing.T) {
 	})
 
 	t.Run("Queue CRD events skip other queues and status-only updates", func(t *testing.T) {
-		hintFn := findEventHint(t, events, fwk.EventResource(schedv1.QueueFQRN))
+		hintFn := findEventHint(t, events, fwk.EventResource(schedv1.QueueFQRN), fwk.Add)
 
 		newQueueObj := func(name string, gen int64) *unstructured.Unstructured {
 			u := &unstructured.Unstructured{}

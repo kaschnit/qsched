@@ -231,6 +231,27 @@ func (r Resources) AllGreaterIntersecting(other Resources) bool {
 	return true
 }
 
+// AnyGreater checks if any resource of r is strictly greater than other.
+// Nonexistent quantities are treated as 0.
+func (r Resources) AnyGreater(other Resources) bool {
+	if r == nil {
+		r = make(Resources)
+	}
+	if other == nil {
+		other = make(Resources)
+	}
+
+	for name := range getResNames(r, other) {
+		qty1 := r[name]
+		qty2 := other[name]
+		if qty1.Cmp(qty2) > 0 {
+			return true
+		}
+	}
+
+	return false
+}
+
 // AnyGreaterIntersecting checks if any resources of r are greater than other for
 // only resources that are present in both r and other.
 func (r Resources) AnyGreaterIntersecting(other Resources) bool {
