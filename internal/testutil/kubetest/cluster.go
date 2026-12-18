@@ -2,10 +2,12 @@ package kubetest
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,6 +26,18 @@ import (
 // DefaultKWOKClusterImage is the all-in-one KWOK cluster image (etcd + apiserver + controller-manager + kwok).
 const DefaultKWOKClusterImage = "registry.k8s.io/kwok/cluster:v0.8.0-k8s.v1.36.1"
 
+//go:embed kwok_stage_pod_resize.yaml
+var kwokPodResizeStageYAML string
+
+const kwokctlConfigYAML = `kind: KwokctlConfiguration
+apiVersion: config.kwok.x-k8s.io/v1alpha1
+componentsPatches:
+- name: kwok-controller
+  extraArgs:
+  - key: config
+    value: /etc/kwok/pod-resize.yaml
+`
+
 // Cluster represents a running test Kubernetes cluster.
 type Cluster struct {
 	restCfg *rest.Config
@@ -40,6 +54,19 @@ func StartKWOKCluster(tb testing.TB) *Cluster {
 		ctx,
 		DefaultKWOKClusterImage,
 		testcontainers.WithExposedPorts("8080/tcp"),
+		testcontainers.WithFiles(
+			testcontainers.ContainerFile{
+				Reader:            strings.NewReader(kwokctlConfigYAML),
+				ContainerFilePath: "/etc/kwok/kwokctl.yaml",
+				FileMode:          0o644,
+			},
+			testcontainers.ContainerFile{
+				Reader:            strings.NewReader(kwokPodResizeStageYAML),
+				ContainerFilePath: "/etc/kwok/pod-resize.yaml",
+				FileMode:          0o644,
+			},
+		),
+		testcontainers.WithCmd("--config", "/etc/kwok/kwokctl.yaml"),
 		testcontainers.WithWaitStrategy(
 			tcwait.ForHTTP("/readyz").
 				WithPort("8080/tcp").

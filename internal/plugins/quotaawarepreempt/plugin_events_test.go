@@ -115,28 +115,6 @@ func TestEventsToRegister_QueueingHints(t *testing.T) {
 		assert.Equal(t, fwk.QueueSkip, hint)
 	})
 
-	t.Run("UnscheduledPod scale-down requeues only pods in the same queue when resources decrease", func(t *testing.T) {
-		hintFn := findEventHint(t, events, fwk.UnscheduledPod, fwk.UpdatePodScaleDown)
-
-		oldNom := registerTestPod(qm, "nom-same", "q-a", 10, nil)
-		oldNom.Spec.Containers = []corev1.Container{{
-			Name: "app",
-			Resources: corev1.ResourceRequirements{
-				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")},
-			},
-		}}
-		newNom := oldNom.DeepCopy()
-		newNom.Spec.Containers[0].Resources.Requests[corev1.ResourceCPU] = resource.MustParse("2")
-
-		hint, err := hintFn(logger, podQ, oldNom, newNom)
-		require.NoError(t, err)
-		assert.Equal(t, fwk.Queue, hint)
-
-		hint, err = hintFn(logger, podQ, oldNom, oldNom)
-		require.NoError(t, err)
-		assert.Equal(t, fwk.QueueSkip, hint)
-	})
-
 	t.Run("TargetPod update requeues on queue label or request change", func(t *testing.T) {
 		hintFn := findEventHint(t, events, fwk.TargetPod, fwk.UpdatePodScaleDown)
 

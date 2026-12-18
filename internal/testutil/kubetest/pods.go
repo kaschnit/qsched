@@ -2,6 +2,7 @@ package kubetest
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -80,6 +81,31 @@ func (h *Harness) UpdatePodStatus(tb testing.TB, pod *corev1.Pod) *corev1.Pod {
 	return updated
 }
 
+// ResizePod patches the dummy container's resource requests and limits via the pods/resize subresource.
+func (h *Harness) ResizePod(tb testing.TB, name string, requests corev1.ResourceList) *corev1.Pod {
+	tb.Helper()
+
+	resizePatch, err := json.Marshal(map[string]any{
+		"spec": map[string]any{
+			"containers": []map[string]any{{
+				"name": dummyContainerName,
+				"resources": corev1.ResourceRequirements{
+					Requests: requests,
+					Limits:   requests,
+				},
+			}},
+		},
+	})
+	require.NoError(tb, err, "failed to marshal resize patch for pod %s", name)
+
+	updated, err := h.k8sClient.CoreV1().Pods(h.Namespace).Patch(
+		tb.Context(), name, types.StrategicMergePatchType, resizePatch, metav1.PatchOptions{}, "resize",
+	)
+	require.NoError(tb, err, "failed to resize pod %s", name)
+
+	return updated
+}
+
 // DeletePod deletes a pod by name in the harness namespace.
 func (h *Harness) DeletePod(tb testing.TB, name string) {
 	tb.Helper()
@@ -98,6 +124,8 @@ func (h *Harness) deleteAllPods(ctx context.Context) error {
 		}, metav1.ListOptions{})
 }
 
+const dummyContainerName = "test-container"
+
 func WithDummyContainer(requests corev1.ResourceList) PodOption {
 	if requests == nil {
 		requests = corev1.ResourceList{
@@ -108,7 +136,7 @@ func WithDummyContainer(requests corev1.ResourceList) PodOption {
 
 	return func(p *corev1.Pod) {
 		p.Spec.Containers = []corev1.Container{{
-			Name:  "test-container",
+			Name:  dummyContainerName,
 			Image: "fake-image",
 			Resources: corev1.ResourceRequirements{
 				Requests: requests,
