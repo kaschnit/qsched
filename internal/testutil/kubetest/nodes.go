@@ -38,7 +38,7 @@ func (h *Harness) CreateNodes(tb testing.TB, count int) []*corev1.Node {
 	nodes := make([]*corev1.Node, 0, count)
 
 	for i := range count {
-		created, err := nodeClient.Create(ctx, NewKWOKNode(fmt.Sprintf("worker-%d", i)), metav1.CreateOptions{})
+		created, err := nodeClient.Create(ctx, NewKWOKNode(fmt.Sprintf("%s-worker-%d", h.Namespace, i)), metav1.CreateOptions{})
 		require.NoError(tb, err, "failed to create KWOK node")
 		nodes = append(nodes, created)
 	}
@@ -74,7 +74,7 @@ func (h *Harness) CreateReadyNodes(tb testing.TB, count int, allocatable corev1.
 			wg.Go(func() {
 				for i := range idxCh {
 					node, err := nodeClient.Create(ctx, &corev1.Node{
-						Name:   fmt.Sprintf("worker-%d", i),
+						Name:   fmt.Sprintf("%s-worker-%d", h.Namespace, i),
 						Labels: map[string]string{"type": "kwok"},
 					}, metav1.CreateOptions{})
 					if err != nil {

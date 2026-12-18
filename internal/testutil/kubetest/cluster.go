@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -74,6 +75,29 @@ func StartKWOKCluster(tb testing.TB) *Cluster {
 		),
 	)
 	testcontainers.CleanupContainer(tb, ctr)
+	tb.Cleanup(func() {
+		if !tb.Failed() || ctr == nil {
+			return
+		}
+		logCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		rc, logErr := ctr.Logs(logCtx)
+		if logErr != nil {
+			tb.Logf("failed to fetch KWOK container logs: %v", logErr)
+			return
+		}
+		defer func() { _ = rc.Close() }()
+		const maxLogBytes = 32 * 1024
+		raw, readErr := io.ReadAll(rc)
+		if readErr != nil {
+			tb.Logf("failed to read KWOK container logs: %v", readErr)
+			return
+		}
+		if len(raw) > maxLogBytes {
+			raw = raw[len(raw)-maxLogBytes:]
+		}
+		tb.Logf("KWOK container logs (tail):\n%s", string(raw))
+	})
 	require.NoError(tb, err, "failed to start KWOK cluster container")
 
 	endpoint, err := ctr.PortEndpoint(ctx, "8080/tcp", "http")

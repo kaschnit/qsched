@@ -40,8 +40,11 @@ func PodRunningOnNode(t TestingT, pod *corev1.Pod, nodeName string) {
 func PodRunning(t TestingT, pod *corev1.Pod) {
 	t.Helper()
 
-	assert.Equal(t, corev1.PodRunning, pod.Status.Phase, "Pod should be running")
-	assert.NotEmpty(t, pod.Spec.NodeName, "Running pod should have spec.nodeName")
+	assert.Equalf(t, corev1.PodRunning, pod.Status.Phase,
+		"Pod %s/%s should be running (nodeName=%q, podIP=%q, conditions=%+v)",
+		pod.Namespace, pod.Name, pod.Spec.NodeName, pod.Status.PodIP, pod.Status.Conditions)
+	assert.NotEmptyf(t, pod.Spec.NodeName,
+		"Running pod %s/%s should have spec.nodeName", pod.Namespace, pod.Name)
 }
 
 // PodListRunning asserts that all pods in the list are running on some node.
