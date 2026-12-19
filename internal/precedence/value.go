@@ -15,31 +15,31 @@ type Value struct {
 	Order    uint64
 }
 
-// Compare compares two scheduling entities by priority (higher first),
-// then by valid workload-order (lower first, ordered before unordered).
-// Returns -1 if a precedes b, +1 if b precedes a, and 0 if they have equal precedence.
+// Compare compares two scheduling entity precedence.
+// Returns -1 if p precedes other, +1 if other precedes p, and 0 if they have equal precedence.
 func (p Value) Compare(other Value) int {
-	if p.Priority != other.Priority {
-		if p.Priority > other.Priority {
-			return -1
-		}
+	// If priority level is not the same, order by highest priority first.
+	if p.Priority > other.Priority {
+		return -1
+	} else if p.Priority < other.Priority {
 		return 1
 	}
 
-	if p.Ordered != other.Ordered {
-		if p.Ordered {
+	// If both are ordered, the one with lower order takes precedence.
+	// If only one is ordered, that one takes precedence.
+	if p.Ordered && other.Ordered {
+		if p.Order > other.Order {
+			return 1
+		} else if p.Order < other.Order {
 			return -1
 		}
+	} else if p.Ordered {
+		return -1
+	} else if other.Ordered {
 		return 1
 	}
 
-	if p.Ordered && p.Order != other.Order {
-		if p.Order < other.Order {
-			return -1
-		}
-		return 1
-	}
-
+	// Tied.
 	return 0
 }
 
