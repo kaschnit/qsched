@@ -1,13 +1,20 @@
 package kassert
 
 import (
+	"context"
 	"slices"
+	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
+
+// PodGetter retrieves a pod by name (satisfied by *kubetest.Harness).
+type PodGetter interface {
+	GetPod(ctx context.Context, name string) (*corev1.Pod, error)
+}
 
 // PodNominatedForNode asserts that pod appears to be nominated to schedule on the node.
 func PodNominatedForNode(t TestingT, pod *corev1.Pod, node string) {
@@ -88,4 +95,67 @@ func PodInPodListByUID(t TestingT, pod *corev1.Pod, podList *corev1.PodList) {
 	}
 
 	ObjectInListByUID(t, pod, objs)
+}
+
+// EventuallyPodRunning asserts that the named pod eventually reaches Running on some node.
+func EventuallyPodRunning(t *testing.T, getter PodGetter, name string, opts ...EventuallyConfigOpt) {
+	t.Helper()
+
+	Eventually(t, func(c *assert.CollectT) {
+		got, err := getter.GetPod(t.Context(), name)
+		require.NoError(c, err)
+		PodRunning(c, got)
+	}, opts...)
+}
+
+// EventuallyPodRunningOnNode asserts that the named pod eventually reaches Running on nodeName.
+func EventuallyPodRunningOnNode(t *testing.T, getter PodGetter, name, nodeName string, opts ...EventuallyConfigOpt) {
+	t.Helper()
+
+	Eventually(t, func(c *assert.CollectT) {
+		got, err := getter.GetPod(t.Context(), name)
+		require.NoError(c, err)
+		PodRunningOnNode(c, got, nodeName)
+	}, opts...)
+}
+
+// EventuallyPodUnschedulable asserts that the named pod eventually becomes Unschedulable.
+func EventuallyPodUnschedulable(t *testing.T, getter PodGetter, name string, opts ...EventuallyConfigOpt) {
+	t.Helper()
+
+	Eventually(t, func(c *assert.CollectT) {
+		got, err := getter.GetPod(t.Context(), name)
+		require.NoError(c, err)
+		PodUnschedulable(c, got)
+	}, opts...)
+}
+
+// EventuallyPodDeleted asserts that the named pod is eventually NotFound.
+func EventuallyPodDeleted(t *testing.T, getter PodGetter, name string, opts ...EventuallyConfigOpt) {
+	t.Helper()
+
+	EventuallyPodsDeleted(t, getter, []string{name}, opts...)
+}
+
+// EventuallyPodsDeleted asserts that all named pods are eventually NotFound.
+func EventuallyPodsDeleted(t *testing.T, getter PodGetter, names []string, opts ...EventuallyConfigOpt) {
+	t.Helper()
+
+	Eventually(t, func(c *assert.CollectT) {
+		for _, name := range names {
+			_, err := getter.GetPod(t.Context(), name)
+			IsErrNotFound(c, err)
+		}
+	}, opts...)
+}
+
+// EventuallyPodNominatedForNode asserts that the named pod is eventually nominated for nodeName.
+func EventuallyPodNominatedForNode(t *testing.T, getter PodGetter, name, nodeName string, opts ...EventuallyConfigOpt) {
+	t.Helper()
+
+	Eventually(t, func(c *assert.CollectT) {
+		got, err := getter.GetPod(t.Context(), name)
+		require.NoError(c, err)
+		PodNominatedForNode(c, got, nodeName)
+	}, opts...)
 }

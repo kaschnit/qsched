@@ -41,18 +41,41 @@ func TestEventsToRegister_QueueingHints(t *testing.T) {
 	podQ := registerTestPod(qm, "pending", "q-a", 10, nil)
 	podUnqueued := registerTestPod(qm, "pending-vanilla", "", 10, nil)
 
-	t.Run("AssignedPod delete requeues only pods in the same queue", func(t *testing.T) {
+	t.Run("AssignedPod delete requeues pods in the same queue", func(t *testing.T) {
 		hintFn := findEventHint(t, events, fwk.AssignedPod, fwk.Delete)
 
 		hint, err := hintFn(logger, podQ, registerTestPod(qm, "del-same", "q-a", 10, nil), nil)
 		require.NoError(t, err)
 		assert.Equal(t, fwk.Queue, hint)
+	})
 
-		hint, err = hintFn(logger, podQ, registerTestPod(qm, "del-other", "q-b", 10, nil), nil)
+	t.Run("AssignedPod delete skips pods in other queues or unqueued pods", func(t *testing.T) {
+		hintFn := findEventHint(t, events, fwk.AssignedPod, fwk.Delete)
+
+		hint, err := hintFn(logger, podQ, registerTestPod(qm, "del-other", "q-b", 10, nil), nil)
 		require.NoError(t, err)
 		assert.Equal(t, fwk.QueueSkip, hint)
 
 		hint, err = hintFn(logger, podUnqueued, registerTestPod(qm, "del-unqueued", "", 10, nil), nil)
+		require.NoError(t, err)
+		assert.Equal(t, fwk.QueueSkip, hint)
+	})
+
+	t.Run("AssignedPod delete requeues cross-queue pod nominated for the deleted pod's node", func(t *testing.T) {
+		hintFn := findEventHint(t, events, fwk.AssignedPod, fwk.Delete)
+
+		nominatedPod := podQ.DeepCopy()
+		nominatedPod.Status.NominatedNodeName = "node-1"
+
+		otherOnSameNode := registerTestPod(qm, "del-other-n1", "q-b", 10, nil)
+		otherOnSameNode.Spec.NodeName = "node-1"
+		hint, err := hintFn(logger, nominatedPod, otherOnSameNode, nil)
+		require.NoError(t, err)
+		assert.Equal(t, fwk.Queue, hint)
+
+		otherOnDiffNode := registerTestPod(qm, "del-other-n2", "q-b", 10, nil)
+		otherOnDiffNode.Spec.NodeName = "node-2"
+		hint, err = hintFn(logger, nominatedPod, otherOnDiffNode, nil)
 		require.NoError(t, err)
 		assert.Equal(t, fwk.QueueSkip, hint)
 	})

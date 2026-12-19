@@ -116,6 +116,16 @@ func (h *Harness) DeletePod(tb testing.TB, name string) {
 	require.NoError(tb, err, "failed to delete pod %s", name)
 }
 
+// ClearPodFinalizers removes any finalizers from a pod by name in the harness namespace.
+func (h *Harness) ClearPodFinalizers(ctx context.Context, name string) {
+	pod, err := h.GetPod(ctx, name)
+	if err != nil || len(pod.Finalizers) == 0 {
+		return
+	}
+	pod.Finalizers = nil
+	_, _ = h.k8sClient.CoreV1().Pods(h.Namespace).Update(ctx, pod, metav1.UpdateOptions{})
+}
+
 func (h *Harness) deleteAllPods(ctx context.Context) error {
 	return h.k8sClient.CoreV1().Pods(h.Namespace).DeleteCollection(ctx,
 		metav1.DeleteOptions{

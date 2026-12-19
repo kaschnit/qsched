@@ -73,6 +73,12 @@ func (plugin *Plugin) isSchedulableAfterPodDelete(
 		return fwk.Queue, nil
 	}
 
+	// Inter-queue async preemption can gate the pod in PreEnqueue until a victim
+	// from another queue on the nominated node finishes deleting.
+	if pod.Status.NominatedNodeName != "" && deletedPod.Spec.NodeName == pod.Status.NominatedNodeName {
+		return fwk.Queue, nil
+	}
+
 	return fwk.QueueSkip, nil
 }
 

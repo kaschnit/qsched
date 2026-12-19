@@ -95,6 +95,10 @@ func NewPlugin(ctx context.Context, rawArgs runtime.Object, fh fwk.Handle, fts f
 		return nil, err
 	}
 
+	// Eagerly register the PDB informer before SharedInformerFactory.Start() runs,
+	// since preemption.NewEvaluator is created per-cycle in PostFilter.
+	_ = fh.SharedInformerFactory().Policy().V1().PodDisruptionBudgets().Lister()
+
 	started, err := statusControllers.Start(ctx, fh.SharedInformerFactory(), func() (func(context.Context), error) {
 		logger.Info("Setting up queue status controller for plugin")
 		leCfg := args.StatusController.LeaderElection
