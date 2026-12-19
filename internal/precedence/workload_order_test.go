@@ -1,18 +1,19 @@
 //go:build unit
 
-package podutil_test
+package precedence
 
 import (
 	"testing"
 
 	"github.com/kaschnit/qsched/apis/scheduling"
-	"github.com/kaschnit/qsched/internal/podutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	schedulingv1alpha3 "k8s.io/api/scheduling/v1alpha3"
+	schedulingv1beta1 "k8s.io/api/scheduling/v1beta1"
 )
 
-func TestGetWorkloadOrder(t *testing.T) {
+func TestPodWorkloadOrder(t *testing.T) {
 	tests := []struct {
 		name    string
 		pod     *corev1.Pod
@@ -102,7 +103,7 @@ func TestGetWorkloadOrder(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			order, present, err := podutil.GetWorkloadOrder(tt.pod)
+			order, present, err := PodWorkloadOrder(tt.pod)
 			assert.Equal(t, tt.order, order)
 			assert.Equal(t, tt.present, present)
 			if tt.invalid {
@@ -114,6 +115,35 @@ func TestGetWorkloadOrder(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPodGroupWorkloadOrder(t *testing.T) {
+	order, present, err := PodGroupWorkloadOrder(nil)
+	require.NoError(t, err)
+	assert.Zero(t, order)
+	assert.False(t, present)
+
+	pg := &schedulingv1beta1.PodGroup{
+		Labels: map[string]string{scheduling.LabelKeyWorkloadOrder: "42"},
+	}
+	order, present, err = PodGroupWorkloadOrder(pg)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(42), order)
+	assert.True(t, present)
+}
+
+func TestCompositePodGroupWorkloadOrder(t *testing.T) {
+	order, present, err := CompositePodGroupWorkloadOrder(nil)
+	require.NoError(t, err)
+	assert.Zero(t, order)
+	assert.False(t, present)
+
+	order, present, err = CompositePodGroupWorkloadOrder(&schedulingv1alpha3.CompositePodGroup{
+		Labels: map[string]string{scheduling.LabelKeyWorkloadOrder: "99"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(99), order)
+	assert.True(t, present)
 }
 
 func podWithWorkloadOrder(value string) *corev1.Pod {

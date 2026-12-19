@@ -18,9 +18,11 @@ const WorkloadOrderSignerName = "v1.Pod.Labels[" + scheduling.LabelKeyWorkloadOr
 // opportunistic batching for pods with the same normalized workload order.
 func (plugin *Plugin) SignPod(_ context.Context, pod *corev1.Pod) ([]fwk.SignFragment, *fwk.Status) {
 	val := ""
-	if order, ok := podWorkloadOrder(pod); ok {
-		val = strconv.FormatUint(order, 10)
+
+	if prec, ok := plugin.resolver.Resolve(pod); ok && prec.Ordered {
+		val = strconv.FormatUint(prec.Order, 10)
 	}
+
 	return []fwk.SignFragment{{
 		Key:   WorkloadOrderSignerName,
 		Value: val,

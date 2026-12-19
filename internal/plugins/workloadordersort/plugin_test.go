@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	schedulingv1alpha3 "k8s.io/api/scheduling/v1alpha3"
 	schedulingv1beta1 "k8s.io/api/scheduling/v1beta1"
 	fwk "k8s.io/kube-scheduler/framework"
 	"k8s.io/kubernetes/pkg/scheduler/framework"
@@ -35,17 +36,36 @@ func queuedPod(t *testing.T, priority int32, order *string, offset time.Duration
 	}
 }
 
-func queuedGroup(priority int32, offset time.Duration, members ...*framework.QueuedPodInfo) *framework.QueuedPodGroupInfo {
+func queuedGroup(priority int32, order *string, offset time.Duration, members ...*framework.QueuedPodInfo) *framework.QueuedPodGroupInfo {
+	pg := &schedulingv1beta1.PodGroup{
+		Spec: schedulingv1beta1.PodGroupSpec{Priority: &priority},
+	}
+	if order != nil {
+		pg.Labels = map[string]string{scheduling.LabelKeyWorkloadOrder: *order}
+	}
 	return &framework.QueuedPodGroupInfo{
 		PodGroupInfo: &framework.PodGroupInfo{
-			PodGroup: &schedulingv1beta1.PodGroup{
-				Spec: schedulingv1beta1.PodGroupSpec{Priority: &priority},
-			},
+			PodGroup: pg,
 		},
 		Timestamp: baseTime.Add(offset),
 		QueuedPodInfos: map[fwk.EntityKey][]*framework.QueuedPodInfo{
 			{}: members,
 		},
+	}
+}
+
+func queuedCompositeGroup(priority int32, order *string, offset time.Duration) *framework.QueuedPodGroupInfo {
+	cpg := &schedulingv1alpha3.CompositePodGroup{
+		Spec: schedulingv1alpha3.CompositePodGroupSpec{Priority: &priority},
+	}
+	if order != nil {
+		cpg.Labels = map[string]string{scheduling.LabelKeyWorkloadOrder: *order}
+	}
+	return &framework.QueuedPodGroupInfo{
+		PodGroupInfo: &framework.PodGroupInfo{
+			CompositePodGroup: cpg,
+		},
+		Timestamp: baseTime.Add(offset),
 	}
 }
 
@@ -94,16 +114,41 @@ func TestLess(t *testing.T) {
 		{
 			name: "pod group members' labels are ignored",
 			a:    queuedPod(t, 50, new("10"), time.Second),
-			b:    queuedGroup(50, 0, queuedPod(t, 50, new("1"), 0)),
+			b:    queuedGroup(50, nil, 0, queuedPod(t, 50, new("1"), 0)),
+		},
+		{
+			name: "pod group workload order precedes pod with higher order",
+			a:    queuedGroup(50, new("2"), time.Second, queuedPod(t, 50, new("100"), 0)),
+			b:    queuedPod(t, 50, new("10"), 0),
+		},
+		{
+			name: "pod group workload order compared numerically against pod group",
+			a:    queuedGroup(50, new("2"), time.Second),
+			b:    queuedGroup(50, new("10"), 0),
+		},
+		{
+			name: "pod group invalid workload order treated as unordered",
+			a:    queuedPod(t, 50, new("10"), time.Second),
+			b:    queuedGroup(50, new("invalid"), 0),
+		},
+		{
+			name: "composite pod group workload order precedes pod",
+			a:    queuedCompositeGroup(50, new("5"), time.Second),
+			b:    queuedPod(t, 50, new("10"), 0),
+		},
+		{
+			name: "composite pod group and pod group compare numerically",
+			a:    queuedCompositeGroup(50, new("2"), time.Second),
+			b:    queuedGroup(50, new("10"), 0),
 		},
 		{
 			name: "pod group priority takes precedence",
-			a:    queuedGroup(100, time.Second, queuedPod(t, 50, new("1"), 0)),
+			a:    queuedGroup(100, new("99"), time.Second, queuedPod(t, 50, new("1"), 0)),
 			b:    queuedPod(t, 50, new("0"), 0),
 		},
 		{
 			name: "unordered pod group and pod use timestamp",
-			a:    queuedGroup(50, 0),
+			a:    queuedGroup(50, nil, 0),
 			b:    queuedPod(t, 50, nil, time.Second),
 		},
 	}
@@ -126,7 +171,11 @@ func TestLessOrderingIsConsistent(t *testing.T) {
 		queuedPod(t, 50, new("10"), time.Second),
 		queuedPod(t, 50, nil, 0),
 		queuedPod(t, 50, new("invalid"), time.Second),
-		queuedGroup(50, 0),
+		queuedGroup(50, new("1"), 0),
+		queuedGroup(50, new("2"), time.Second),
+		queuedGroup(50, nil, 0),
+		queuedCompositeGroup(50, new("3"), 0),
+		queuedCompositeGroup(50, nil, time.Second),
 	}
 
 	for i, a := range entities {
@@ -163,6 +212,19 @@ func TestLessUsesUpdatedPodLabel(t *testing.T) {
 	updated.Labels[scheduling.LabelKeyWorkloadOrder] = "30"
 	_, err := a.Update(updated)
 	require.NoError(t, err)
+	assert.True(t, plugin.Less(b, a))
+	assert.False(t, plugin.Less(a, b))
+}
+
+func TestLessUsesUpdatedPodGroupLabel(t *testing.T) {
+	plugin := &workloadordersort.Plugin{}
+	a := queuedGroup(50, new("10"), 0)
+	b := queuedGroup(50, new("20"), 0)
+
+	require.True(t, plugin.Less(a, b))
+	updated := a.PodGroup.DeepCopy()
+	updated.Labels[scheduling.LabelKeyWorkloadOrder] = "30"
+	a.UpdatePodGroup(updated)
 	assert.True(t, plugin.Less(b, a))
 	assert.False(t, plugin.Less(a, b))
 }

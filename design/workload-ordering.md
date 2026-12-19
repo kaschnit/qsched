@@ -82,10 +82,14 @@ CRD or persistent scheduler state. Kubernetes uses one queue-sort plugin for
 the scheduler process, so all profiles in that process must use the same
 plugin and configuration.
 
-The scheduler framework can also queue pod groups as scheduling entities. For
-now, these entities are treated as having no workload order, regardless of
-their members' labels. They use the framework's group priority and queue
-timestamp. Ordering groups by a shared member value is deferred.
+The scheduler framework can also queue `PodGroup` and `CompositePodGroup`
+scheduling entities. Matching Kubernetes's priority rules for pod groups,
+`WorkloadOrderSort` reads `scheduling.qsched.io/workload-order` directly from
+the `PodGroup` (or root `CompositePodGroup`) object's labels and ignores member
+pods' labels. When `GenericWorkload` (or `CompositePodGroup`) is enabled, the
+`PreFilter` activator, `SignPod`, and invalid-label warning handler also
+resolve workload order and priority from the `PodGroup` (or root
+`CompositePodGroup`).
 
 Queue sorting determines which **eligible** pod is attempted next; it does not
 make an unschedulable pod eligible. Plugins that reject pods should use

@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	schedulingv1alpha3 "k8s.io/api/scheduling/v1alpha3"
+	schedulingv1beta1 "k8s.io/api/scheduling/v1beta1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/informers"
@@ -22,6 +24,7 @@ import (
 	"k8s.io/client-go/tools/events"
 	"k8s.io/klog/v2"
 	fwk "k8s.io/kube-scheduler/framework"
+	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/feature"
 )
 
 type preFilterTestHandle struct {
@@ -72,13 +75,9 @@ func rawPluginArgs(t *testing.T, args configv1.WorkloadOrderSortArgs) runtime.Ob
 	return &runtime.Unknown{Raw: raw}
 }
 
-func newSyncedPlugin(t *testing.T, args runtime.Object, pods ...*corev1.Pod) (*Plugin, *preFilterTestHandle, informers.SharedInformerFactory) {
+func newSyncedPluginWithObjects(t *testing.T, args runtime.Object, fts feature.Features, objs ...runtime.Object) (*Plugin, *preFilterTestHandle, informers.SharedInformerFactory) {
 	t.Helper()
 
-	objs := make([]runtime.Object, len(pods))
-	for i, pod := range pods {
-		objs[i] = pod
-	}
 	client := fake.NewSimpleClientset(objs...)
 	factory := informers.NewSharedInformerFactory(client, 0)
 	handle := &preFilterTestHandle{
@@ -86,7 +85,7 @@ func newSyncedPlugin(t *testing.T, args runtime.Object, pods ...*corev1.Pod) (*P
 		recorder: events.NewFakeRecorder(10),
 	}
 
-	rawPlugin, err := NewPlugin(t.Context(), args, handle)
+	rawPlugin, err := NewPlugin(t.Context(), args, handle, fts)
 	require.NoError(t, err)
 	plugin, ok := rawPlugin.(*Plugin)
 	require.True(t, ok)
@@ -96,10 +95,20 @@ func newSyncedPlugin(t *testing.T, args runtime.Object, pods ...*corev1.Pod) (*P
 	factory.Start(ctx.Done())
 	factory.WaitForCacheSync(ctx.Done())
 	if plugin.activator != nil {
-		require.True(t, cache.WaitForCacheSync(ctx.Done(), plugin.activator.handlerReg.HasSynced))
+		require.True(t, cache.WaitForCacheSync(ctx.Done(), plugin.activator.hasSynced))
 	}
 
 	return plugin, handle, factory
+}
+
+func newSyncedPlugin(t *testing.T, args runtime.Object, pods ...*corev1.Pod) (*Plugin, *preFilterTestHandle, informers.SharedInformerFactory) {
+	t.Helper()
+
+	objs := make([]runtime.Object, len(pods))
+	for i, pod := range pods {
+		objs[i] = pod
+	}
+	return newSyncedPluginWithObjects(t, args, feature.Features{}, objs...)
 }
 
 func TestPreFilterDisabledViaArgs(t *testing.T) {
@@ -135,7 +144,7 @@ func TestNewRejectsNonPositiveMaxPodsToActivate(t *testing.T) {
 			MaxPodsToActivate: new(int32(0)),
 		},
 	})
-	_, err := NewPlugin(t.Context(), args, handle)
+	_, err := NewPlugin(t.Context(), args, handle, feature.Features{})
 	require.ErrorContains(t, err, "maxPodsToActivate must be positive")
 }
 
@@ -296,4 +305,156 @@ func TestPreFilterIndexBucketCursorDrainsAndRewindsOnEarlierArrival(t *testing.T
 	require.Equal(t, fwk.UnschedulableAndUnresolvable, status.Code())
 	require.Len(t, handle.activated, 3)
 	assert.ElementsMatch(t, []string{"default/p0", "default/unfavored"}, slices.Collect(maps.Keys(handle.activated[2])))
+}
+
+func TestPreFilterAndSignPodResolvePodGroupPrecedence(t *testing.T) {
+	pg := &schedulingv1beta1.PodGroup{
+		Name:      "pg-favored",
+		Namespace: "default",
+		Labels:    map[string]string{scheduling.LabelKeyWorkloadOrder: "0010"},
+		Spec: schedulingv1beta1.PodGroupSpec{
+			Priority: new(int32(50)),
+		},
+	}
+	// Member pod intentionally has no workload-order label and a different pod priority.
+	member := pendingPod("member-1", 10, "")
+	member.Spec.SchedulingGroup = &corev1.PodSchedulingGroup{PodGroupName: new("pg-favored")}
+	standalone := pendingPod("standalone", 50, "20")
+
+	fts := feature.Features{EnableGenericWorkload: true}
+	plugin, handle, factory := newSyncedPluginWithObjects(t, nil, fts, pg, member, standalone)
+
+	// SignPod uses the PodGroup's normalized workload order.
+	frags, status := plugin.SignPod(t.Context(), member)
+	require.True(t, status.IsSuccess())
+	require.Len(t, frags, 1)
+	assert.Equal(t, "10", frags[0].Value)
+
+	// Member pod (effective priority=50, order=10) does NOT yield to standalone (50, 20).
+	_, status = plugin.PreFilter(t.Context(), nil, member, nil)
+	assert.True(t, status.IsSuccess())
+	assert.Empty(t, handle.activated)
+
+	// Standalone pod (50, 20) yields to and activates member pod (50, 10) after epoch advance.
+	plugin.activator.pending.AdvanceEpoch()
+	_, status = plugin.PreFilter(t.Context(), nil, standalone, nil)
+	require.Equal(t, fwk.UnschedulableAndUnresolvable, status.Code())
+	require.Len(t, handle.activated, 1)
+	assert.ElementsMatch(t, []string{"default/member-1", "default/standalone"}, slices.Collect(maps.Keys(handle.activated[0])))
+
+	// Updating the PodGroup's workload-order to 30 demotes member below standalone.
+	pgDemoted := pg.DeepCopy()
+	pgDemoted.Labels[scheduling.LabelKeyWorkloadOrder] = "30"
+	require.NoError(t, factory.Scheduling().V1beta1().PodGroups().Informer().GetIndexer().Update(pgDemoted))
+	plugin.activator.onPodGroupUpdate(pg, pgDemoted)
+
+	plugin.activator.pending.AdvanceEpoch()
+	_, status = plugin.PreFilter(t.Context(), nil, standalone, nil)
+	assert.True(t, status.IsSuccess())
+	assert.Len(t, handle.activated, 1)
+}
+
+func TestPreFilterAndSignPodResolveCompositePodGroupPrecedence(t *testing.T) {
+	rootCPG := &schedulingv1alpha3.CompositePodGroup{
+		Name:      "cpg-root",
+		Namespace: "default",
+		Labels:    map[string]string{scheduling.LabelKeyWorkloadOrder: "5"},
+		Spec: schedulingv1alpha3.CompositePodGroupSpec{
+			Priority: new(int32(50)),
+		},
+	}
+	childPG := &schedulingv1beta1.PodGroup{
+		Name:      "pg-child",
+		Namespace: "default",
+		Labels:    map[string]string{scheduling.LabelKeyWorkloadOrder: "99"},
+		Spec: schedulingv1beta1.PodGroupSpec{
+			ParentCompositePodGroupName: new("cpg-root"),
+			Priority:                    new(int32(10)),
+		},
+	}
+	member := pendingPod("cpg-member", 10, "")
+	member.Spec.SchedulingGroup = &corev1.PodSchedulingGroup{PodGroupName: new("pg-child")}
+	standalone := pendingPod("standalone", 50, "20")
+
+	fts := feature.Features{
+		EnableGenericWorkload:   true,
+		EnableCompositePodGroup: true,
+	}
+	plugin, handle, _ := newSyncedPluginWithObjects(t, nil, fts, rootCPG, childPG, member, standalone)
+
+	frags, status := plugin.SignPod(t.Context(), member)
+	require.True(t, status.IsSuccess())
+	require.Len(t, frags, 1)
+	assert.Equal(t, "5", frags[0].Value)
+
+	// Standalone (50, 20) yields to and activates cpg-member (root CPG priority=50, order=5).
+	_, status = plugin.PreFilter(t.Context(), nil, standalone, nil)
+	require.Equal(t, fwk.UnschedulableAndUnresolvable, status.Code())
+	require.Len(t, handle.activated, 1)
+	assert.ElementsMatch(t, []string{"default/cpg-member", "default/standalone"}, slices.Collect(maps.Keys(handle.activated[0])))
+}
+
+func TestPreFilterNestedCompositePodGroupReindex(t *testing.T) {
+	rootCPG := &schedulingv1alpha3.CompositePodGroup{
+		Name:      "cpg-root",
+		Namespace: "default",
+		Labels:    map[string]string{scheduling.LabelKeyWorkloadOrder: "30"},
+		Spec: schedulingv1alpha3.CompositePodGroupSpec{
+			Priority: new(int32(50)),
+		},
+	}
+	midCPG := &schedulingv1alpha3.CompositePodGroup{
+		Name:      "cpg-mid",
+		Namespace: "default",
+		Spec: schedulingv1alpha3.CompositePodGroupSpec{
+			ParentCompositePodGroupName: new("cpg-root"),
+			Priority:                    new(int32(10)),
+		},
+	}
+	childPG := &schedulingv1beta1.PodGroup{
+		Name:      "pg-child",
+		Namespace: "default",
+		Spec: schedulingv1beta1.PodGroupSpec{
+			ParentCompositePodGroupName: new("cpg-mid"),
+			Priority:                    new(int32(10)),
+		},
+	}
+	member := pendingPod("cpg-member", 10, "")
+	member.Spec.SchedulingGroup = &corev1.PodSchedulingGroup{PodGroupName: new("pg-child")}
+	standalone := pendingPod("standalone", 50, "20")
+
+	fts := feature.Features{
+		EnableGenericWorkload:   true,
+		EnableCompositePodGroup: true,
+	}
+	plugin, handle, factory := newSyncedPluginWithObjects(t, nil, fts, rootCPG, midCPG, childPG, member, standalone)
+	cpgIndexer := factory.Scheduling().V1alpha3().CompositePodGroups().Informer().GetIndexer()
+
+	// Initially root CPG is (50, 30), so standalone (50, 20) does not yield.
+	_, status := plugin.PreFilter(t.Context(), nil, standalone, nil)
+	assert.True(t, status.IsSuccess())
+	assert.Empty(t, handle.activated)
+
+	// Promoting root CPG to (50, 5) reindexes nested descendant cpg-member.
+	rootPromoted := rootCPG.DeepCopy()
+	rootPromoted.Labels[scheduling.LabelKeyWorkloadOrder] = "5"
+	require.NoError(t, cpgIndexer.Update(rootPromoted))
+	plugin.activator.onCompositePodGroupUpdate(rootCPG, rootPromoted)
+
+	plugin.activator.pending.AdvanceEpoch()
+	_, status = plugin.PreFilter(t.Context(), nil, standalone, nil)
+	require.Equal(t, fwk.UnschedulableAndUnresolvable, status.Code())
+	require.Len(t, handle.activated, 1)
+	assert.ElementsMatch(t, []string{"default/cpg-member", "default/standalone"}, slices.Collect(maps.Keys(handle.activated[0])))
+
+	// Deleting root CPG removes descendant cpg-member from the index.
+	require.NoError(t, cpgIndexer.Delete(rootPromoted))
+	plugin.activator.onCompositePodGroupDelete(cache.DeletedObject[*schedulingv1alpha3.CompositePodGroup]{
+		OptionalObj: rootPromoted,
+	})
+
+	plugin.activator.pending.AdvanceEpoch()
+	_, status = plugin.PreFilter(t.Context(), nil, standalone, nil)
+	assert.True(t, status.IsSuccess())
+	assert.Len(t, handle.activated, 1)
 }
