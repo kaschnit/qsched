@@ -35,7 +35,7 @@ func newPreFilterActivator(
 	a := &preFilterActivator{
 		handle:            handle,
 		maxPodsToActivate: maxPodsToActivate,
-		pending:           newPendingIndex(handle.ProfileName(), fts, resolver),
+		pending:           newPendingIndex(handle.ProfileName(), resolver),
 	}
 
 	reg, err := podsInformer.TypedInformer().AddTypedEventHandler(cache.TypedResourceEventHandlerFuncs[*corev1.Pod]{

@@ -15,7 +15,6 @@ import (
 	schedulingv1beta1 "k8s.io/api/scheduling/v1beta1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
-	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/feature"
 )
 
 type indexedPod struct {
@@ -42,7 +41,6 @@ type pendingBucket struct {
 // tracks its last claimed epoch to prevent repeatedly claiming pods in the same release epoch.
 type pendingIndex struct {
 	profileName string
-	fts         feature.Features
 	resolver    precedence.Resolver
 
 	// releaseEpoch starts at 1 and increments whenever an assigned pod completes
@@ -74,12 +72,10 @@ type pendingIndex struct {
 
 func newPendingIndex(
 	profileName string,
-	fts feature.Features,
 	resolver precedence.Resolver,
 ) *pendingIndex {
 	idx := &pendingIndex{
 		profileName:    profileName,
-		fts:            fts,
 		resolver:       resolver,
 		byUID:          make(map[types.UID]*indexedPod),
 		podsByPG:       make(map[types.NamespacedName]map[types.UID]*corev1.Pod),
@@ -184,12 +180,10 @@ func (idx *pendingIndex) UpsertPod(pod *corev1.Pod) {
 		return
 	}
 
-	if idx.fts.EnableGenericWorkload {
-		if pgName := podutil.GroupNameOf(pod); pgName != "" {
-			idx.trackMemberLocked(pod, types.NamespacedName{Namespace: pod.Namespace, Name: pgName})
-		} else {
-			idx.untrackMemberLocked(pod.UID)
-		}
+	if pgName := podutil.GroupNameOf(pod); pgName != "" {
+		idx.trackMemberLocked(pod, types.NamespacedName{Namespace: pod.Namespace, Name: pgName})
+	} else {
+		idx.untrackMemberLocked(pod.UID)
 	}
 
 	idx.upsertResolvedLocked(pod)

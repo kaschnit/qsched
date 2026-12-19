@@ -4,12 +4,10 @@ import (
 	"github.com/kaschnit/qsched/internal/podutil"
 	corev1 "k8s.io/api/core/v1"
 	schedulingv1alpha3 "k8s.io/api/scheduling/v1alpha3"
+	"k8s.io/apimachinery/pkg/util/sets"
 	schedulingv1alpha3listers "k8s.io/client-go/listers/scheduling/v1alpha3"
 	schedulingv1beta1listers "k8s.io/client-go/listers/scheduling/v1beta1"
 )
-
-// maxCompositePodGroupDepth bounds parent traversal to prevent infinite loops on cyclic references.
-const maxCompositePodGroupDepth = 8
 
 type Resolver struct {
 	podGroupLister          schedulingv1beta1listers.PodGroupLister
@@ -86,13 +84,13 @@ func (r Resolver) ResolveRootCompositePodGroup(namespace, name string) (*schedul
 	if r.compositePodGroupLister == nil {
 		return nil, false
 	}
-	visited := make(map[string]struct{}, 2)
+	visited := make(sets.Set[string], 2)
 	currName := name
-	for range maxCompositePodGroupDepth {
-		if _, seen := visited[currName]; seen {
+	for {
+		if visited.Has(currName) {
 			return nil, false
 		}
-		visited[currName] = struct{}{}
+		visited.Insert(currName)
 
 		cpg, err := r.compositePodGroupLister.CompositePodGroups(namespace).Get(currName)
 		if err != nil || cpg == nil {
@@ -103,5 +101,4 @@ func (r Resolver) ResolveRootCompositePodGroup(namespace, name string) (*schedul
 		}
 		currName = *cpg.Spec.ParentCompositePodGroupName
 	}
-	return nil, false
 }
