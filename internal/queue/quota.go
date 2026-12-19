@@ -124,7 +124,7 @@ func (q *Quota) DeletePodsFunc(predicate func(*corev1.Pod) bool) {
 	q.DeletePodIfPresent(victims...)
 }
 
-// Max gets the max quota.
+// Max gets a copy of the max quota.
 func (q *Quota) Max() alloc.Resources {
 	if q == nil {
 		return nil
@@ -133,10 +133,10 @@ func (q *Quota) Max() alloc.Resources {
 	q.lock.RLock()
 	defer q.lock.RUnlock()
 
-	return q.max
+	return q.max.Clone()
 }
 
-// SetMax sets the max quota to the provided max.
+// SetMax sets the max quota to a copy of the provided max.
 func (q *Quota) SetMax(max alloc.Resources) {
 	if q == nil {
 		return
@@ -145,10 +145,10 @@ func (q *Quota) SetMax(max alloc.Resources) {
 	q.lock.Lock()
 	defer q.lock.Unlock()
 
-	q.max = max
+	q.max = max.Clone()
 }
 
-// Guaranteed gets the guaranteed quota.
+// Guaranteed gets a copy of the guaranteed quota.
 func (q *Quota) Guaranteed() alloc.Resources {
 	if q == nil {
 		return nil
@@ -157,7 +157,7 @@ func (q *Quota) Guaranteed() alloc.Resources {
 	q.lock.RLock()
 	defer q.lock.RUnlock()
 
-	return q.guaranteed
+	return q.guaranteed.Clone()
 }
 
 // IsOverGuarantee returns true if any resource of q is above its guarantee.
@@ -209,7 +209,7 @@ func (q *Quota) IsOverGuaranteeFor(request alloc.Resources) bool {
 	}
 }
 
-// SetGuaranteed sets the guaranteed quota to the provided guaranteed.
+// SetGuaranteed sets the guaranteed quota to a copy of the provided guaranteed.
 func (q *Quota) SetGuaranteed(guaranteed alloc.Resources) {
 	if q == nil {
 		return
@@ -218,10 +218,10 @@ func (q *Quota) SetGuaranteed(guaranteed alloc.Resources) {
 	q.lock.Lock()
 	defer q.lock.Unlock()
 
-	q.guaranteed = guaranteed
+	q.guaranteed = guaranteed.Clone()
 }
 
-// Used gets the used quota.
+// Used gets a copy of the used quota.
 func (q *Quota) Used() alloc.Resources {
 	if q == nil {
 		return nil
@@ -230,7 +230,7 @@ func (q *Quota) Used() alloc.Resources {
 	q.lock.RLock()
 	defer q.lock.RUnlock()
 
-	return q.used
+	return q.used.Clone()
 }
 
 // ContainsPod returns true if the pod is counted towards the quota.

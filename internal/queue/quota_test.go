@@ -3,6 +3,7 @@
 package queue_test
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/kaschnit/qsched/internal/alloc"
@@ -295,6 +296,36 @@ func TestQuota(t *testing.T) {
 				corev1.ResourceCPU: resource.MustParse("1"),
 			})))
 		})
+	})
+
+	t.Run("concurrent read and write accessors", func(t *testing.T) {
+		q := queue.NewQuota()
+		pod := newPodWithReq(corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("1"),
+			corev1.ResourceMemory: resource.MustParse("1Gi"),
+		})
+		res := alloc.FromResourceList(corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("4"),
+			corev1.ResourceMemory: resource.MustParse("4Gi"),
+		})
+
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			for range 200 {
+				q.AddPodIfNotPresent(pod)
+				q.SetMax(res)
+				q.SetGuaranteed(res)
+				q.DeletePodIfPresent(pod)
+			}
+		})
+		wg.Go(func() {
+			for range 200 {
+				_ = q.Used().Equal(res)
+				_ = q.Max().Equal(res)
+				_ = q.Guaranteed().Equal(res)
+			}
+		})
+		wg.Wait()
 	})
 }
 
